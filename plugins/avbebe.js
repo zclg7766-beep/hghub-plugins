@@ -1,0 +1,261 @@
+export const meta = {
+  id: 'avbebe',
+  name: 'AVBebe',
+  version: '1.0.0',
+  protocol: 1,
+  description: 'AVBebe：分类、搜索、详情与 HLS 播放。',
+  author: 'community',
+  kind: 'source',
+  mature: true,
+  linkDomains: ['avbebe.com', 'avbebe.love', 'avbebe.org'],
+  defaultHeaders: {
+    Referer: 'https://avbebe.com/',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  },
+  timeouts: { read: 20, playback: 30 },
+};
+
+const SITE = 'https://avbebe.com';
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
+const CATEGORIES = [
+  { id: '/archives/category/new', label: '新番' },
+  { id: '/archives/category/cartoon', label: '動畫卡通' },
+  { id: '/archives/category/3d', label: '3D動畫' },
+  { id: '/archives/category/instant-noodles', label: '泡麵番' },
+  { id: '/archives/category/h-manga', label: 'H漫作品' },
+  { id: '/archives/category/h-manga/manga', label: '綜合漫畫' },
+  { id: '/archives/category/chinese-subtitles', label: '高清中字' },
+  { id: '/archives/category/uncensored', label: '馬賽克破解' },
+  { id: '/archives/category/amateur', label: '高清素人' },
+  { id: '/archives/category/%e9%ab%98%e6%b8%85%e7%b4%a0%e4%ba%ba/%e7%b5%95%e7%be%8e%e9%80%b8%e5%93%81', label: '絕美逸品' },
+  { id: '/archives/category/ai', label: '華語成人AI劇' },
+  { id: '/archives/category/chinese', label: '華語AV' },
+];
+
+export default function (hg) {
+  function origin() {
+    const cur = hg.endpoint && hg.endpoint.current;
+    if (cur && typeof cur.url === 'string' && cur.url) return cur.url.replace(/\/$/, '');
+    return SITE;
+  }
+
+  function headers() {
+    return { 'User-Agent': UA, Referer: origin() + '/' };
+  }
+
+  function fail(code, message, extra) {
+    throw new hg.PluginError(code, message, extra);
+  }
+
+  async function fetchHtml(url, ctx) {
+    const res = await hg.http.fetch({
+      url,
+      headers: headers(),
+      responseType: 'text',
+      timeoutMs: 15000,
+      retry: 1,
+      maxBytes: 8 * 1024 * 1024,
+      signal: ctx && ctx.signal,
+    });
+    if (!res.ok) fail('UPSTREAM_ERROR', '页面暂时不可用（HTTP ' + res.status + '）');
+    return res.data;
+  }
+
+  function absUrl(href) {
+    if (!href) return '';
+    if (/^https?:\/\//i.test(href)) return href;
+    if (href.startsWith('//')) return 'https:' + href;
+    const o = origin();
+    return href.startsWith('/') ? o + href : o + '/' + href;
+  }
+
+  function pageOf(cursor) {
+    const n = parseInt(cursor || '1', 10);
+    return Number.isFinite(n) && n > 0 ? n : 1;
+  }
+
+  // 详情页地址形如 /archives/<纯数字>
+  function isPostUrl(href) {
+    return /\/archives\/\d+\/?([?#].*)?$/.test(href || '');
+  }
+
+  function cleanText(s) {
+    return String(s || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function parseCards(html) {
+    const doc = hg.html.parse(html);
+    const items = [];
+    const seen = {};
+    const links = doc.select('a');
+    for (let i = 0; i < links.length; i++) {
+      const el = links[i];
+      const href = el.attr('href') || '';
+      if (!isPostUrl(href)) continue;
+      const id = absUrl(href.split('?')[0].split('#')[0]);
+      if (seen[id]) continue;
+      seen[id] = true;
+      let title = cleanText(el.text());
+      const imgs = el.select('img');
+      let cover = '';
+      if (imgs.length) {
+        const im = imgs[0];
+        cover = im.attr('src') || im.attr('data-src') || im.attr('data-lazy-src') || '';
+        if (!title) title = cleanText(im.attr('alt'));
+      }
+      if (!title) continue;
+      const item = { id, title, type: 'anime' };
+      if (cover) item.cover = absUrl(cover);
+      items.push(item);
+    }
+    return items;
+  }
+
+  // 从播放器 data-item（JSON 字符串）或整页 HTML 里找出 m3u8 地址
+  function extractSrc(text) {
+    if (!text) return '';
+    const t = String(text).replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+    try {
+      const obj = JSON.parse(t);
+      if (obj && Array.isArray(obj.sources) && obj.sources[0] && obj.sources[0].src) {
+        return String(obj.sources[0].src);
+      }
+    } catch (e) { /* 不是纯 JSON，继续用正则找 */ }
+    let m = t.match(/"src"\s*:\s*"(https?:[^"]+?\.m3u8[^"]*)"/);
+    if (m) return m[1];
+    m = t.match(/(https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*)/);
+    if (m) return m[1];
+    return '';
+  }
+
+  function extractSplash(text) {
+    if (!text) return '';
+    const t = String(text).replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+    try {
+      const obj = JSON.parse(t);
+      if (obj && obj.splash) return String(obj.splash);
+    } catch (e) { /* ignore */ }
+    const m = t.match(/"splash"\s*:\s*"(https?:[^"]+)"/);
+    return m ? m[1] : '';
+  }
+
+  function metaContent(doc, key) {
+    const metas = doc.select('meta');
+    for (let i = 0; i < metas.length; i++) {
+      const el = metas[i];
+      if (el.attr('property') === key || el.attr('name') === key) {
+        return el.attr('content') || '';
+      }
+    }
+    return '';
+  }
+
+  return {
+    endpoints: { list() { return [{ id: 'main', label: '主站', url: SITE }]; } },
+
+    home: {
+      async getSections(params, ctx) {
+        const html = await fetchHtml(origin() + '/', ctx);
+        return { items: [{ id: 'latest', title: '最新', layout: 'grid', items: parseCards(html).slice(0, 40) }], next: null };
+      },
+    },
+
+    catalog: {
+      async getCategories(params, ctx) {
+        return CATEGORIES.map(c => ({ id: absUrl(c.id), label: c.label }));
+      },
+
+      async list(params, ctx) {
+        const cat = (params && params.categoryId) || origin() + '/archives/category/new';
+        const page = pageOf(params && params.cursor);
+        let url = absUrl(cat).replace(/\/$/, '');
+        if (page > 1) url += '/page/' + page;
+        const html = await fetchHtml(url, ctx);
+        const items = parseCards(html);
+        return { items, next: items.length ? String(page + 1) : null };
+      },
+    },
+
+    search: {
+      async search(params, ctx) {
+        const q = params && params.query ? String(params.query).trim() : '';
+        if (!q) return { items: [], next: null };
+        const page = pageOf(params && params.cursor);
+        const url = page > 1
+          ? origin() + '/page/' + page + '?s=' + encodeURIComponent(q)
+          : origin() + '/?s=' + encodeURIComponent(q);
+        const html = await fetchHtml(url, ctx);
+        const items = parseCards(html);
+        return { items, next: items.length ? String(page + 1) : null };
+      },
+    },
+
+    media: {
+      async getDetail(params, ctx) {
+        const id = params && params.id;
+        if (!id) fail('INVALID_ARGUMENT', '缺少作品 ID');
+        const pageUrl = absUrl(id).split('?')[0].split('#')[0];
+        const html = await fetchHtml(pageUrl, ctx);
+        const doc = hg.html.parse(html);
+
+        const h1 = doc.first('h1');
+        let title = h1 ? cleanText(h1.text()) : '';
+        if (!title) title = cleanText(metaContent(doc, 'og:title')) || String(id);
+
+        let cover = metaContent(doc, 'og:image');
+        const players = doc.select('.flowplayer');
+        if (!cover && players.length) cover = extractSplash(players[0].attr('data-item') || '');
+
+        const episodes = [];
+        if (players.length) {
+          for (let i = 0; i < players.length; i++) {
+            episodes.push({
+              id: pageUrl + '#fp' + i,
+              index: i + 1,
+              episodeNumber: i + 1,
+              label: players.length > 1 ? '第' + (i + 1) + '集' : '播放',
+            });
+          }
+        } else {
+          episodes.push({ id: pageUrl + '#fp0', index: 1, episodeNumber: 1, label: '播放' });
+        }
+
+        const detail = {
+          id: pageUrl,
+          title,
+          type: 'anime',
+          playlists: [{ id: 'main', label: '默认', episodes }],
+        };
+        if (cover) detail.cover = absUrl(cover);
+        return detail;
+      },
+
+      async resolvePlayback(params, ctx) {
+        const episodeId = params && params.episodeId;
+        if (!episodeId) fail('INVALID_ARGUMENT', '缺少分集 ID');
+        const m = String(episodeId).match(/#fp(\d+)$/);
+        const idx = m ? parseInt(m[1], 10) : 0;
+        const pageUrl = absUrl(String(episodeId).replace(/#fp\d+$/, '')).split('?')[0].split('#')[0];
+        const html = await fetchHtml(pageUrl, ctx);
+        const doc = hg.html.parse(html);
+        const players = doc.select('.flowplayer');
+        let src = '';
+        if (players.length) {
+          const el = players[Math.min(idx, players.length - 1)];
+          src = extractSrc(el.attr('data-item') || '');
+        }
+        if (!src) src = extractSrc(html);
+        if (!src) fail('UPSTREAM_CHANGED', '未解析到播放地址（该帖子可能没有可播视频）');
+        return {
+          streams: [{
+            url: src,
+            kind: 'media',
+            format: 'hls',
+            headers: headers(),
+          }],
+        };
+      },
+    },
+  };
+}
