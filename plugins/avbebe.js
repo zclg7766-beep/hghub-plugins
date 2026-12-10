@@ -1,7 +1,7 @@
 export const meta = {
   id: 'avbebe',
   name: 'AVBebe',
-  version: '1.0.3',
+  version: '1.0.4',
   protocol: 1,
   description: 'AVBebe：分类、搜索、详情与 HLS 播放。',
   author: 'community',
@@ -19,8 +19,10 @@ const SITE = 'https://avbebe.com';
 const ORIGINS = [SITE, 'https://avbebe.love', 'https://avbebe.org'];
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
-// 备用分类（接口取不到时用）：地址以 WordPress 分类接口为准，中文 slug 必须用 URL 编码形式
-const FALLBACK_CATEGORIES = [
+// 分类写死在插件里（以 WordPress 分类接口为准，2026-12-10 核对过）：
+// 一进去分类马上就出来，不用等联网去拉；站里以后加了新分类再更新插件。
+// 中文 slug 必须用 URL 编码形式
+const CATEGORIES = [
   { id: '/archives/category/new', label: '新番' },
   { id: '/archives/category/h%e5%8b%95%e7%95%ab%e5%bd%b1%e7%89%87', label: '動畫卡通' },
   { id: '/archives/category/3d%e5%8b%95%e7%95%ab', label: '3D動畫' },
@@ -33,8 +35,6 @@ const FALLBACK_CATEGORIES = [
   { id: '/archives/category/%e8%8f%af%e8%aa%9eav', label: '華語AV' },
   { id: '/archives/category/%e6%88%90%e4%ba%bah%e6%bc%ab%e7%95%ab', label: '成人H漫畫' },
 ];
-
-const PREFERRED_ORDER = ['新番', '動畫卡通', '3D動畫', '泡麵番', '高清中字', '馬賽克破解', '高清素人', '華語成人AI劇', '華語AV', '成人H漫畫'];
 
 export default function (hg) {
   function origins() {
@@ -212,32 +212,8 @@ export default function (hg) {
 
     catalog: {
       async getCategories(params, ctx) {
-        // 先从站的分类接口拿真实分类（名字和地址都以接口为准），拿不到再用备用列表
-        try {
-          const text = await fetchHtml(origin() + '/wp-json/wp/v2/categories?per_page=100', ctx);
-          const arr = JSON.parse(text);
-          if (Array.isArray(arr) && arr.length) {
-            const items = [];
-            for (let i = 0; i < arr.length; i++) {
-              const c = arr[i];
-              if (!c || !c.link || !c.name) continue;
-              if (c.slug === 'uncategorized' || c.slug === 'dividends') continue;
-              items.push({ id: c.link, label: String(c.name) });
-            }
-            if (items.length) {
-              items.sort((a, b) => {
-                const ia = PREFERRED_ORDER.indexOf(a.label);
-                const ib = PREFERRED_ORDER.indexOf(b.label);
-                if (ia >= 0 && ib >= 0) return ia - ib;
-                if (ia >= 0) return -1;
-                if (ib >= 0) return 1;
-                return 0;
-              });
-              return items;
-            }
-          }
-        } catch (e) { /* 用备用列表 */ }
-        return FALLBACK_CATEGORIES.map(c => ({ id: absUrl(c.id), label: c.label }));
+        // 分类直接用写死的列表，不联网拉接口，进去就出来
+        return CATEGORIES.map(c => ({ id: absUrl(c.id), label: c.label }));
       },
 
       async list(params, ctx) {
