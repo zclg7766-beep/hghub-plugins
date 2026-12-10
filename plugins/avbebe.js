@@ -1,7 +1,7 @@
 export const meta = {
   id: 'avbebe',
   name: 'AVBebe',
-  version: '1.0.2',
+  version: '1.0.3',
   protocol: 1,
   description: 'AVBebe：分类、搜索、详情与 HLS 播放。',
   author: 'community',
@@ -19,20 +19,22 @@ const SITE = 'https://avbebe.com';
 const ORIGINS = [SITE, 'https://avbebe.love', 'https://avbebe.org'];
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
-const CATEGORIES = [
+// 备用分类（接口取不到时用）：地址以 WordPress 分类接口为准，中文 slug 必须用 URL 编码形式
+const FALLBACK_CATEGORIES = [
   { id: '/archives/category/new', label: '新番' },
-  { id: '/archives/category/cartoon', label: '動畫卡通' },
-  { id: '/archives/category/3d', label: '3D動畫' },
-  { id: '/archives/category/instant-noodles', label: '泡麵番' },
-  { id: '/archives/category/h-manga', label: 'H漫作品' },
-  { id: '/archives/category/h-manga/manga', label: '綜合漫畫' },
-  { id: '/archives/category/chinese-subtitles', label: '高清中字' },
-  { id: '/archives/category/uncensored', label: '馬賽克破解' },
-  { id: '/archives/category/amateur', label: '高清素人' },
+  { id: '/archives/category/h%e5%8b%95%e7%95%ab%e5%bd%b1%e7%89%87', label: '動畫卡通' },
+  { id: '/archives/category/3d%e5%8b%95%e7%95%ab', label: '3D動畫' },
+  { id: '/archives/category/%e6%b3%a1%e9%ba%b5%e7%95%aa', label: '泡麵番' },
+  { id: '/archives/category/%e9%ab%98%e6%b8%85%e4%b8%ad%e5%ad%97', label: '高清中字' },
+  { id: '/archives/category/%e9%a6%ac%e8%b3%bd%e5%85%8b%e7%a0%b4%e8%a7%a3', label: '馬賽克破解' },
+  { id: '/archives/category/%e9%ab%98%e6%b8%85%e7%b4%a0%e4%ba%ba', label: '高清素人' },
   { id: '/archives/category/%e9%ab%98%e6%b8%85%e7%b4%a0%e4%ba%ba/%e7%b5%95%e7%be%8e%e9%80%b8%e5%93%81', label: '絕美逸品' },
-  { id: '/archives/category/ai', label: '華語成人AI劇' },
-  { id: '/archives/category/chinese', label: '華語AV' },
+  { id: '/archives/category/%e8%8f%af%e8%aa%9e%e6%88%90%e4%ba%baai%e5%8a%87', label: '華語成人AI劇' },
+  { id: '/archives/category/%e8%8f%af%e8%aa%9eav', label: '華語AV' },
+  { id: '/archives/category/%e6%88%90%e4%ba%bah%e6%bc%ab%e7%95%ab', label: '成人H漫畫' },
 ];
+
+const PREFERRED_ORDER = ['新番', '動畫卡通', '3D動畫', '泡麵番', '高清中字', '馬賽克破解', '高清素人', '華語成人AI劇', '華語AV', '成人H漫畫'];
 
 export default function (hg) {
   function origins() {
@@ -210,7 +212,32 @@ export default function (hg) {
 
     catalog: {
       async getCategories(params, ctx) {
-        return CATEGORIES.map(c => ({ id: absUrl(c.id), label: c.label }));
+        // 先从站的分类接口拿真实分类（名字和地址都以接口为准），拿不到再用备用列表
+        try {
+          const text = await fetchHtml(origin() + '/wp-json/wp/v2/categories?per_page=100', ctx);
+          const arr = JSON.parse(text);
+          if (Array.isArray(arr) && arr.length) {
+            const items = [];
+            for (let i = 0; i < arr.length; i++) {
+              const c = arr[i];
+              if (!c || !c.link || !c.name) continue;
+              if (c.slug === 'uncategorized' || c.slug === 'dividends') continue;
+              items.push({ id: c.link, label: String(c.name) });
+            }
+            if (items.length) {
+              items.sort((a, b) => {
+                const ia = PREFERRED_ORDER.indexOf(a.label);
+                const ib = PREFERRED_ORDER.indexOf(b.label);
+                if (ia >= 0 && ib >= 0) return ia - ib;
+                if (ia >= 0) return -1;
+                if (ib >= 0) return 1;
+                return 0;
+              });
+              return items;
+            }
+          }
+        } catch (e) { /* 用备用列表 */ }
+        return FALLBACK_CATEGORIES.map(c => ({ id: absUrl(c.id), label: c.label }));
       },
 
       async list(params, ctx) {
