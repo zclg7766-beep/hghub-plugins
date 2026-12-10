@@ -1,7 +1,7 @@
 export const meta = {
   id: 'avbebe',
   name: 'AVBebe',
-  version: '1.0.5',
+  version: '1.0.6',
   protocol: 1,
   description: 'AVBebe：分类、搜索、详情与 HLS 播放。',
   author: 'community',
@@ -137,23 +137,50 @@ export default function (hg) {
     return out;
   }
 
-  async function fixCoverUrl(cover, postId, ctx) {
-    if (!cover || cover.indexOf('?') < 0 || !postId) return cover;
+  // 只取当前站点的接口，超时短、不重试：修封面不能拖慢列表加载
+  async function fetchJsonOnce(url, ctx) {
     try {
-      const text = await fetchHtml(origin() + '/wp-json/wp/v2/posts/' + postId, ctx);
-      const post = JSON.parse(text);
-      const slug = post && post.slug ? decodeURIComponent(post.slug) : '';
-      const emojis = astralChars(slug);
-      if (!emojis.length) return cover;
-      // 只修文件名里的“?”（扩展名之前的部分），别动真正的查询参数
-      const dot = cover.lastIndexOf('.');
-      const head = dot > 0 ? cover.slice(0, dot) : cover;
-      const tail = dot > 0 ? cover.slice(dot) : '';
-      let n = 0;
-      return head.replace(/\?/g, () => (n < emojis.length ? emojis[n++] : '?')) + tail;
+      const res = await hg.http.fetch({
+        url,
+        headers: headers(),
+        responseType: 'text',
+        timeoutMs: 8000,
+        retry: 0,
+        maxBytes: 2 * 1024 * 1024,
+        signal: ctx && ctx.signal,
+      });
+      if (!res.ok) return null;
+      return JSON.parse(res.data);
     } catch (e) {
-      return cover;
+      return null;
     }
+  }
+
+  // 一次取回多个文章的 slug（里面留着原来的 emoji），供修封面用
+  async function fetchPostEmojis(ids, ctx) {
+    const map = {};
+    if (!ids.length) return map;
+    const arr = await fetchJsonOnce(origin() + '/wp-json/wp/v2/posts?include=' + ids.join(',') + '&per_page=100', ctx);
+    if (!Array.isArray(arr)) return map;
+    for (let i = 0; i < arr.length; i++) {
+      const p = arr[i];
+      if (p && p.id && p.slug) {
+        try {
+          map[String(p.id)] = astralChars(decodeURIComponent(p.slug));
+        } catch (e) { /* slug 解码失败就跳过 */ }
+      }
+    }
+    return map;
+  }
+
+  function fixCoverWithEmojis(cover, emojis) {
+    if (!cover || cover.indexOf('?') < 0 || !emojis || !emojis.length) return cover;
+    // 只修文件名里的“?”（扩展名之前的部分），别动真正的查询参数
+    const dot = cover.lastIndexOf('.');
+    const head = dot > 0 ? cover.slice(0, dot) : cover;
+    const tail = dot > 0 ? cover.slice(dot) : '';
+    let n = 0;
+    return head.replace(/\?/g, () => (n < emojis.length ? emojis[n++] : '?')) + tail;
   }
 
   async function parseCards(html, ctx) {
@@ -180,15 +207,22 @@ export default function (hg) {
       if (cover) item.cover = absUrl(cover);
       items.push(item);
     }
-    // 封面地址里带“?”的，用文章 slug 里的 emoji 修回来（并行处理）
-    const fixes = [];
+    // 封面地址里带“?”的，用文章 slug 里的 emoji 修回来：一次接口取回所有 slug
+    const bad = [];
     for (let i = 0; i < items.length; i++) {
       if (items[i].cover && items[i].cover.indexOf('?') >= 0) {
         const m = items[i].id.match(/\/archives\/(\d+)/);
-        fixes.push(fixCoverUrl(items[i].cover, m ? m[1] : '', ctx).then(u => { items[i].cover = u; }));
+        if (m) bad.push({ item: items[i], id: m[1] });
       }
     }
-    await Promise.all(fixes);
+    if (bad.length) {
+      const ids = [];
+      for (let i = 0; i < bad.length; i++) ids.push(bad[i].id);
+      const map = await fetchPostEmojis(ids, ctx);
+      for (let i = 0; i < bad.length; i++) {
+        bad[i].item.cover = fixCoverWithEmojis(bad[i].item.cover, map[bad[i].id]);
+      }
+    }
     return items;
   }
 
@@ -297,7 +331,10 @@ export default function (hg) {
         if (!cover && players.length) cover = extractSplash(players[0].attr('data-item') || '');
         if (cover && cover.indexOf('?') >= 0) {
           const m = pageUrl.match(/\/archives\/(\d+)/);
-          cover = await fixCoverUrl(cover, m ? m[1] : '', ctx);
+          if (m) {
+            const map = await fetchPostEmojis([m[1]], ctx);
+            cover = fixCoverWithEmojis(cover, map[m[1]]);
+          }
         }
 
         const episodes = [];
