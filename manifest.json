@@ -1,1 +1,1 @@
-{"description":"HPP 1.0 单文件源合集。相对路径以本列表 URL 为基准。","name":"HGhub 插件集","plugins":[{"description":"AVBebe：分类、搜索、详情与 HLS 播放。","id":"avbebe","name":"AVBebe","url":"plugins/avbebe.js","version":"1.0.4"}]}
+{"description":"HPP 1.0 单文件源合集。相对路径以本列表 URL 为基准。","name":"HGhub 插件集","plugins":[{"description":"AVBebe：分类、搜索、详情与 HLS 播放。","id":"avbebe","name":"AVBebe","url":"plugins/avbebe.js","version":"1.0.5"}]}

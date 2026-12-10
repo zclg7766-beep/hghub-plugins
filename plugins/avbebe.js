@@ -1,7 +1,7 @@
 export const meta = {
   id: 'avbebe',
   name: 'AVBebe',
-  version: '1.0.4',
+  version: '1.0.5',
   protocol: 1,
   description: 'AVBebe：分类、搜索、详情与 HLS 播放。',
   author: 'community',
@@ -126,7 +126,37 @@ export default function (hg) {
     return '';
   }
 
-  function parseCards(html) {
+  // 有些封面地址里的 emoji 在入库时被写成了“?”，而“?”在 URL 里是查询分隔符，
+  // 图片就加载不出来。文章 slug 里还留着原来的 emoji，按顺序把它换回去。
+  function astralChars(s) {
+    const out = [];
+    const chars = Array.from(String(s || ''));
+    for (let i = 0; i < chars.length; i++) {
+      if (chars[i].codePointAt(0) > 0xFFFF) out.push(chars[i]);
+    }
+    return out;
+  }
+
+  async function fixCoverUrl(cover, postId, ctx) {
+    if (!cover || cover.indexOf('?') < 0 || !postId) return cover;
+    try {
+      const text = await fetchHtml(origin() + '/wp-json/wp/v2/posts/' + postId, ctx);
+      const post = JSON.parse(text);
+      const slug = post && post.slug ? decodeURIComponent(post.slug) : '';
+      const emojis = astralChars(slug);
+      if (!emojis.length) return cover;
+      // 只修文件名里的“?”（扩展名之前的部分），别动真正的查询参数
+      const dot = cover.lastIndexOf('.');
+      const head = dot > 0 ? cover.slice(0, dot) : cover;
+      const tail = dot > 0 ? cover.slice(dot) : '';
+      let n = 0;
+      return head.replace(/\?/g, () => (n < emojis.length ? emojis[n++] : '?')) + tail;
+    } catch (e) {
+      return cover;
+    }
+  }
+
+  async function parseCards(html, ctx) {
     const doc = hg.html.parse(html);
     const items = [];
     const seen = {};
@@ -150,6 +180,15 @@ export default function (hg) {
       if (cover) item.cover = absUrl(cover);
       items.push(item);
     }
+    // 封面地址里带“?”的，用文章 slug 里的 emoji 修回来（并行处理）
+    const fixes = [];
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].cover && items[i].cover.indexOf('?') >= 0) {
+        const m = items[i].id.match(/\/archives\/(\d+)/);
+        fixes.push(fixCoverUrl(items[i].cover, m ? m[1] : '', ctx).then(u => { items[i].cover = u; }));
+      }
+    }
+    await Promise.all(fixes);
     return items;
   }
 
@@ -206,7 +245,7 @@ export default function (hg) {
     home: {
       async getSections(params, ctx) {
         const html = await fetchHtml(origin() + '/', ctx);
-        return { items: [{ id: 'latest', title: '最新', layout: 'grid', items: parseCards(html).slice(0, 40) }], next: null };
+        return { items: [{ id: 'latest', title: '最新', layout: 'grid', items: (await parseCards(html, ctx)).slice(0, 40) }], next: null };
       },
     },
 
@@ -222,7 +261,7 @@ export default function (hg) {
         let url = absUrl(cat).replace(/\/$/, '');
         if (page > 1) url += '/page/' + page;
         const html = await fetchHtml(url, ctx);
-        const items = parseCards(html);
+        const items = await parseCards(html, ctx);
         return { items, next: items.length ? String(page + 1) : null };
       },
     },
@@ -236,7 +275,7 @@ export default function (hg) {
           ? origin() + '/page/' + page + '?s=' + encodeURIComponent(q)
           : origin() + '/?s=' + encodeURIComponent(q);
         const html = await fetchHtml(url, ctx);
-        const items = parseCards(html);
+        const items = await parseCards(html, ctx);
         return { items, next: items.length ? String(page + 1) : null };
       },
     },
@@ -256,6 +295,10 @@ export default function (hg) {
         let cover = metaContent(doc, 'og:image');
         const players = doc.select('.flowplayer');
         if (!cover && players.length) cover = extractSplash(players[0].attr('data-item') || '');
+        if (cover && cover.indexOf('?') >= 0) {
+          const m = pageUrl.match(/\/archives\/(\d+)/);
+          cover = await fixCoverUrl(cover, m ? m[1] : '', ctx);
+        }
 
         const episodes = [];
         if (players.length) {
