@@ -1,7 +1,7 @@
 export const meta = {
   id: 'avbebe',
   name: 'AVBebe',
-  version: '1.0.0',
+  version: '1.0.1',
   protocol: 1,
   description: 'AVBebe：分类、搜索、详情与 HLS 播放。',
   author: 'community',
@@ -53,8 +53,8 @@ export default function (hg) {
       url,
       headers: headers(),
       responseType: 'text',
-      timeoutMs: 15000,
-      retry: 1,
+      timeoutMs: 20000,
+      retry: 2,
       maxBytes: 8 * 1024 * 1024,
       signal: ctx && ctx.signal,
     });
@@ -84,6 +84,19 @@ export default function (hg) {
     return String(s || '').replace(/\s+/g, ' ').trim();
   }
 
+  // 站里图片常是懒加载：真地址在 data-src 里，src 常是占位图；占位图和 data: 图不要
+  function pickImgSrc(im) {
+    const cands = [im.attr('data-src'), im.attr('data-lazy-src'), im.attr('data-original'), im.attr('src')];
+    for (let k = 0; k < cands.length; k++) {
+      const c = cands[k];
+      if (!c) continue;
+      if (c.indexOf('data:image') === 0) continue;
+      if (/placeholder|lazyload|loading|blank|1x1|pixel|spinner/i.test(c)) continue;
+      return c;
+    }
+    return '';
+  }
+
   function parseCards(html) {
     const doc = hg.html.parse(html);
     const items = [];
@@ -99,10 +112,9 @@ export default function (hg) {
       let title = cleanText(el.text());
       const imgs = el.select('img');
       let cover = '';
-      if (imgs.length) {
-        const im = imgs[0];
-        cover = im.attr('src') || im.attr('data-src') || im.attr('data-lazy-src') || '';
-        if (!title) title = cleanText(im.attr('alt'));
+      for (let j = 0; j < imgs.length && !cover; j++) {
+        cover = pickImgSrc(imgs[j]);
+        if (!title) title = cleanText(imgs[j].attr('alt'));
       }
       if (!title) continue;
       const item = { id, title, type: 'anime' };
