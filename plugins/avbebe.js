@@ -1,7 +1,7 @@
 export const meta = {
   id: 'avbebe',
   name: 'AVBebe',
-  version: '1.0.1',
+  version: '1.0.2',
   protocol: 1,
   description: 'AVBebe：分类、搜索、详情与 HLS 播放。',
   author: 'community',
@@ -16,6 +16,7 @@ export const meta = {
 };
 
 const SITE = 'https://avbebe.com';
+const ORIGINS = [SITE, 'https://avbebe.love', 'https://avbebe.org'];
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
 const CATEGORIES = [
@@ -34,32 +35,58 @@ const CATEGORIES = [
 ];
 
 export default function (hg) {
-  function origin() {
+  function origins() {
+    const list = [];
     const cur = hg.endpoint && hg.endpoint.current;
-    if (cur && typeof cur.url === 'string' && cur.url) return cur.url.replace(/\/$/, '');
-    return SITE;
+    if (cur && typeof cur.url === 'string' && cur.url) list.push(cur.url.replace(/\/$/, ''));
+    for (let i = 0; i < ORIGINS.length; i++) {
+      if (list.indexOf(ORIGINS[i]) < 0) list.push(ORIGINS[i]);
+    }
+    return list;
+  }
+
+  function origin() {
+    return origins()[0];
   }
 
   function headers() {
     return { 'User-Agent': UA, Referer: origin() + '/' };
   }
 
+  // 播放用的来源引用固定用主站（视频服务器只认 avbebe.com 的引用）
+  function playbackHeaders() {
+    return { 'User-Agent': UA, Referer: SITE + '/' };
+  }
+
   function fail(code, message, extra) {
     throw new hg.PluginError(code, message, extra);
   }
 
+  // 按域名逐个试：主站不通就换分流站；连上但返回 HTTP 错误就不再换
   async function fetchHtml(url, ctx) {
-    const res = await hg.http.fetch({
-      url,
-      headers: headers(),
-      responseType: 'text',
-      timeoutMs: 20000,
-      retry: 2,
-      maxBytes: 8 * 1024 * 1024,
-      signal: ctx && ctx.signal,
-    });
-    if (!res.ok) fail('UPSTREAM_ERROR', '页面暂时不可用（HTTP ' + res.status + '）');
-    return res.data;
+    const m = String(url).match(/^https?:\/\/[^/]+(\/.*)$/);
+    const path = m ? m[1] : '/';
+    let lastStatus = 0;
+    const list = origins();
+    for (let i = 0; i < list.length; i++) {
+      try {
+        const res = await hg.http.fetch({
+          url: list[i] + path,
+          headers: headers(),
+          responseType: 'text',
+          timeoutMs: 15000,
+          retry: 1,
+          maxBytes: 8 * 1024 * 1024,
+          signal: ctx && ctx.signal,
+        });
+        if (res.ok) return res.data;
+        lastStatus = res.status;
+        break;
+      } catch (e) {
+        // 网络不通，换下一个域名试试
+      }
+    }
+    fail('UPSTREAM_ERROR', lastStatus ? '页面暂时不可用（HTTP ' + lastStatus + '）' : '网络连接失败');
   }
 
   function absUrl(href) {
@@ -164,7 +191,15 @@ export default function (hg) {
   }
 
   return {
-    endpoints: { list() { return [{ id: 'main', label: '主站', url: SITE }]; } },
+    endpoints: {
+      list() {
+        return [
+          { id: 'main', label: '主站', url: 'https://avbebe.com' },
+          { id: 'love', label: '分流 avbebe.love', url: 'https://avbebe.love' },
+          { id: 'org', label: '分流 avbebe.org', url: 'https://avbebe.org' },
+        ];
+      },
+    },
 
     home: {
       async getSections(params, ctx) {
@@ -264,7 +299,7 @@ export default function (hg) {
             url: src,
             kind: 'media',
             format: 'hls',
-            headers: headers(),
+            headers: playbackHeaders(),
           }],
         };
       },
