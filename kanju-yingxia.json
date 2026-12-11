@@ -1,0 +1,13 @@
+{
+  "sites": [
+    {
+      "key": "kanju_ai",
+      "name": "看剧AI",
+      "type": 3,
+      "api": "https://raw.githubusercontent.com/zclg7766-beep/hghub-plugins/main/plugins/kanju-tvbox.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 0
+    }
+  ]
+}
