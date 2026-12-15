@@ -133,6 +133,21 @@ async function homeVod() {
 
 async function category(tid, pg, filter, extend) {
   const page = parseInt(pg || '1', 10) || 1;
+  if (tid === 'anime') {
+    // Upstream anime rows often carry placeholder posters; skip them so
+    // Yingxia does not show a wall of black covers.
+    const cards = [];
+    for (let p = page; p < page + 4 && cards.length < 24; p++) {
+      const data = await apiRetry('/v1/browse/catalog', { kind: tid, page: p, limit: 24 });
+      for (const c of (data && data.cards) || []) {
+        if (c.poster_url && !c.poster_url.includes('placeholder-poster')) cards.push(c);
+      }
+    }
+    return JSON.stringify({
+      page, pagecount: page + 1, limit: 24, total: cards.length,
+      list: cards.slice(0, 24).map(vod),
+    });
+  }
   return JSON.stringify(await browse({ kind: tid, page, limit: 24 }));
 }
 
