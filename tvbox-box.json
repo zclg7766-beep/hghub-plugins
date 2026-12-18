@@ -25,14 +25,30 @@
  "parses": [],
  "sites": [
   {
-   "key": "ruyi_js",
+   "key": "ruyi_cms",
    "name": "如意影视",
-   "type": 3,
-   "api": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/zclg7766-beep/hghub-plugins/main/lib/drpy2.min.js",
-   "ext": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/zclg7766-beep/hghub-plugins/main/tvbox-ruyi.js",
+   "type": 1,
+   "api": "http://cj.rycjapi.com/api.php/provide/vod/",
    "searchable": 1,
    "quickSearch": 1,
-   "filterable": 0
+   "filterable": 0,
+   "categories": [
+    "国产动漫",
+    "日韩动漫",
+    "欧美动漫",
+    "动画电影",
+    "动漫片",
+    "连续剧",
+    "国产剧",
+    "电影片",
+    "动作片",
+    "喜剧片",
+    "科幻片",
+    "剧情片",
+    "综艺片",
+    "大陆综艺",
+    "短剧"
+   ]
   },
   {
    "key": "zy360_js",
