@@ -55,7 +55,7 @@
    "name": "360影视",
    "type": 3,
    "api": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/zclg7766-beep/hghub-plugins/main/lib/drpy2.min.js",
-   "ext": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/zclg7766-beep/hghub-plugins/main/tvbox-zy360b.js",
+   "ext": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/zclg7766-beep/hghub-plugins/main/tvbox-zy360c.js",
    "searchable": 1,
    "quickSearch": 1,
    "filterable": 0
@@ -69,6 +69,81 @@
    "searchable": 1,
    "quickSearch": 1,
    "filterable": 0
+  },
+  {
+   "key": "baidu_cms",
+   "name": "百度备用",
+   "type": 1,
+   "api": "http://api.apibdzy.com/api.php/provide/vod/",
+   "searchable": 1,
+   "quickSearch": 1,
+   "filterable": 0,
+   "categories": [
+    "国产动漫",
+    "日韩动漫",
+    "欧美动漫",
+    "动漫片",
+    "动画电影",
+    "连续剧",
+    "国产剧",
+    "电影片",
+    "动作片",
+    "喜剧片",
+    "科幻片",
+    "剧情片",
+    "综艺片",
+    "短剧"
+   ]
+  },
+  {
+   "key": "baofeng_cms",
+   "name": "暴风备用",
+   "type": 1,
+   "api": "http://bfzyapi.com/api.php/provide/vod/",
+   "searchable": 1,
+   "quickSearch": 1,
+   "filterable": 0,
+   "categories": [
+    "国产动漫",
+    "日韩动漫",
+    "欧美动漫",
+    "动漫片",
+    "动画电影",
+    "连续剧",
+    "国产剧",
+    "电影片",
+    "动作片",
+    "喜剧片",
+    "科幻片",
+    "剧情片",
+    "综艺片",
+    "短剧"
+   ]
+  },
+  {
+   "key": "ikun_cms",
+   "name": "ikun备用",
+   "type": 1,
+   "api": "http://ikunzyapi.com/api.php/provide/vod/",
+   "searchable": 1,
+   "quickSearch": 1,
+   "filterable": 0,
+   "categories": [
+    "国产动漫",
+    "日本动漫",
+    "欧美动漫",
+    "动画片",
+    "动漫",
+    "连续剧",
+    "国产剧",
+    "电影片",
+    "动作片",
+    "喜剧片",
+    "科幻片",
+    "剧情片",
+    "综艺片",
+    "短剧"
+   ]
   }
  ]
 }
