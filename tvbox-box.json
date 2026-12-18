@@ -25,8 +25,18 @@
  "parses": [],
  "sites": [
   {
-   "key": "ruyi_cms",
+   "key": "ruyi_js",
    "name": "如意影视",
+   "type": 3,
+   "api": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/zclg7766-beep/hghub-plugins/main/lib/drpy2.min.js",
+   "ext": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/zclg7766-beep/hghub-plugins/main/tvbox-ruyi3.js",
+   "searchable": 1,
+   "quickSearch": 1,
+   "filterable": 0
+  },
+  {
+   "key": "ruyi_cms",
+   "name": "如意备用",
    "type": 1,
    "api": "http://cj.rycjapi.com/api.php/provide/vod/",
    "searchable": 1,
