@@ -25,11 +25,11 @@
  "parses": [],
  "sites": [
   {
-   "key": "modou_js",
-   "name": "魔都影视",
+   "key": "ruyi_js",
+   "name": "如意影视",
    "type": 3,
    "api": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/zclg7766-beep/hghub-plugins/main/lib/drpy2.min.js",
-   "ext": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/zclg7766-beep/hghub-plugins/main/tvbox-modou.js",
+   "ext": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/zclg7766-beep/hghub-plugins/main/tvbox-ruyi.js",
    "searchable": 1,
    "quickSearch": 1,
    "filterable": 0
@@ -45,24 +45,14 @@
    "filterable": 0
   },
   {
-   "key": "mdzy",
-   "name": "魔都备用",
-   "type": 1,
-   "api": "http://www.mdzyapi.com/api.php/provide/vod/",
+   "key": "modou_js",
+   "name": "魔都影视",
+   "type": 3,
+   "api": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/zclg7766-beep/hghub-plugins/main/lib/drpy2.min.js",
+   "ext": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/zclg7766-beep/hghub-plugins/main/tvbox-modou.js",
    "searchable": 1,
    "quickSearch": 1,
-   "filterable": 0,
-   "categories": [
-    "国产动漫",
-    "日韩动漫",
-    "欧美动漫",
-    "动漫电影",
-    "电影",
-    "连续剧",
-    "国产剧",
-    "综艺",
-    "短剧"
-   ]
+   "filterable": 0
   }
  ]
 }
