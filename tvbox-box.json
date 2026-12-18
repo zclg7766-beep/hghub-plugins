@@ -1,1 +1,68 @@
-{"flags": ["youku", "qq", "iqiyi", "qiyi", "letv", "sohu", "tudou", "pptv", "mgtv", "wasu", "bilibili", "renrenmi"], "lives": [{"name": "电视直播", "type": 0, "url": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/Guovin/iptv-api/gd/output/result.m3u", "playerType": 1, "epg": "http://epg.51zmt.top:8000/api/diyp/?ch={name}&date={date}", "logo": "https://epg.112114.xyz/logo/{name}.png"}], "parses": [], "sites": [{"key": "rycj", "name": "如意影视", "type": 1, "api": "http://cj.rycjapi.com/api.php/provide/vod/", "searchable": 1, "quickSearch": 1, "filterable": 0, "categories": ["国产动漫", "日韩动漫", "欧美动漫", "动漫片", "动画电影", "电影片", "连续剧", "国产剧", "综艺片", "短剧"]}, {"key": "mdzy", "name": "魔都影视", "type": 1, "api": "http://www.mdzyapi.com/api.php/provide/vod/", "searchable": 1, "quickSearch": 1, "filterable": 0, "categories": ["国产动漫", "日韩动漫", "欧美动漫", "动漫电影", "电影", "连续剧", "国产剧", "综艺", "短剧"]}, {"key": "bdzy", "name": "百度影视", "type": 1, "api": "http://api.apibdzy.com/api.php/provide/vod/", "searchable": 1, "quickSearch": 1, "filterable": 0, "categories": ["国产动漫", "日韩动漫", "欧美动漫", "动画电影", "动漫", "电影", "电视剧", "大陆剧", "综艺"]}, {"key": "ikun", "name": "ikun影视", "type": 1, "api": "http://ikunzyapi.com/api.php/provide/vod/", "searchable": 1, "quickSearch": 1, "filterable": 0, "categories": ["国产动漫", "日本动漫", "欧美动漫", "动画片", "动漫", "电影", "连续剧", "国产剧", "综艺片"]}]}
+{
+ "flags": [
+  "youku",
+  "qq",
+  "iqiyi",
+  "qiyi",
+  "letv",
+  "sohu",
+  "tudou",
+  "pptv",
+  "mgtv",
+  "wasu",
+  "bilibili"
+ ],
+ "lives": [
+  {
+   "name": "电视直播",
+   "type": 0,
+   "url": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/Guovin/iptv-api/gd/output/result.m3u",
+   "playerType": 1,
+   "epg": "http://epg.51zmt.top:8000/api/diyp/?ch={name}&date={date}",
+   "logo": "https://epg.112114.xyz/logo/{name}.png"
+  }
+ ],
+ "parses": [],
+ "sites": [
+  {
+   "key": "modou_js",
+   "name": "魔都影视",
+   "type": 3,
+   "api": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/zclg7766-beep/hghub-plugins/main/lib/drpy2.min.js",
+   "ext": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/zclg7766-beep/hghub-plugins/main/tvbox-modou.js",
+   "searchable": 1,
+   "quickSearch": 1,
+   "filterable": 0
+  },
+  {
+   "key": "zy360_js",
+   "name": "360影视",
+   "type": 3,
+   "api": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/zclg7766-beep/hghub-plugins/main/lib/drpy2.min.js",
+   "ext": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/zclg7766-beep/hghub-plugins/main/tvbox-zy360.js",
+   "searchable": 1,
+   "quickSearch": 1,
+   "filterable": 0
+  },
+  {
+   "key": "mdzy",
+   "name": "魔都备用",
+   "type": 1,
+   "api": "http://www.mdzyapi.com/api.php/provide/vod/",
+   "searchable": 1,
+   "quickSearch": 1,
+   "filterable": 0,
+   "categories": [
+    "国产动漫",
+    "日韩动漫",
+    "欧美动漫",
+    "动漫电影",
+    "电影",
+    "连续剧",
+    "国产剧",
+    "综艺",
+    "短剧"
+   ]
+  }
+ ]
+}
