@@ -1,14 +1,1 @@
-{
- "version": 1,
- "api_version": "v0a5641",
- "ua": "1.1.1.1/6.38.9-5641 (Android 16.0.0)",
- "client_version": "a-6.38.9-5641",
- "endpoint_host": "engage.cloudflareclient.com",
- "ports": [
-  2408,
-  500,
-  1701,
-  4500
- ],
- "sig": "Uca182qxraszFc2/qRAHwJR8mo6QllUGCZq0yBryFPyN1qxDTrRc7i9OzdH+4nGLTtnnu3KvzRmSYQysbUZdBw=="
-}
+{"api_version":"v0a5641","client_version":"a-6.38.9-5641","endpoint_host":"engage.cloudflareclient.com","endpoint_ips":["162.159.192.1","162.159.195.1","188.114.96.1","188.114.97.1"],"ports":[2408,500,1701,4500,854,8886,894,908,942,2371],"sig":"EXrrJyqnrXGVcjR3aOeETqpFGeeD05ROuzerJnKoHaZilGXTfzsQr8lyGxqIvlUj2RO9VIhxDuFJcVxiyqTODA==","ua":"1.1.1.1/6.38.9-5641 (Android 16.0.0)","version":2,"vpn_ui_visible":0}
