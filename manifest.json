@@ -3,11 +3,11 @@
   "name": "HGhub 插件集",
   "plugins": [
     {
-      "description": "AVBebe：分类、搜索、详情与 HLS 播放。",
-      "id": "avbebe",
-      "name": "AVBebe",
-      "url": "plugins/avbebe.js",
-      "version": "1.0.6"
+      "description": "黄果短剧：主站 + 发布页镜像线路，短剧/漫剧浏览、搜索与 HLS 播放。",
+      "id": "hghub.huangguo",
+      "name": "黄果短剧",
+      "url": "plugins/huangguo.js",
+      "version": "1.0.1"
     },
     {
       "description": "看剧AI：电影、电视剧、动漫、综艺、短剧，分类浏览与搜索播放。",
@@ -17,11 +17,11 @@
       "version": "1.0.0"
     },
     {
-      "description": "黄果短剧：主站 + 发布页镜像线路，短剧/漫剧浏览、搜索与 HLS 播放。",
-      "id": "hghub.huangguo",
-      "name": "黄果短剧",
-      "url": "plugins/huangguo.js",
-      "version": "1.0.1"
+      "description": "AVBebe：分类、搜索、详情与 HLS 播放。",
+      "id": "avbebe",
+      "name": "AVBebe",
+      "url": "plugins/avbebe.js",
+      "version": "1.0.6"
     }
   ]
 }
