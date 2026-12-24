@@ -1,7 +1,7 @@
 export const meta = {
   id: 'avbebe',
   name: 'AVBebe',
-  version: '1.0.6',
+  version: '1.0.7',
   protocol: 1,
   description: 'AVBebe：分类、搜索、详情与 HLS 播放。',
   author: 'community',
@@ -93,10 +93,12 @@ export default function (hg) {
 
   function absUrl(href) {
     if (!href) return '';
-    if (/^https?:\/\//i.test(href)) return href;
-    if (href.startsWith('//')) return 'https:' + href;
-    const o = origin();
-    return href.startsWith('/') ? o + href : o + '/' + href;
+    let u;
+    if (/^https?:\/\//i.test(href)) u = href;
+    else if (href.startsWith('//')) u = 'https:' + href;
+    else { const o = origin(); u = href.startsWith('/') ? o + href : o + '/' + href; }
+    // 封面文件名常有中文/日文/emoji，未编码时 App 图片加载器会失败显示问号
+    try { return encodeURI(decodeURI(u)); } catch (e) { return encodeURI(u); }
   }
 
   function pageOf(cursor) {
