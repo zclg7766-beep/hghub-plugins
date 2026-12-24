@@ -15,6 +15,13 @@
       "name": "看剧AI",
       "url": "plugins/kanju-ai.js",
       "version": "1.0.0"
+    },
+    {
+      "description": "黄果短剧：主站 + 发布页镜像线路，短剧/漫剧浏览、搜索与 HLS 播放。",
+      "id": "hghub.huangguo",
+      "name": "黄果短剧",
+      "url": "plugins/huangguo.js",
+      "version": "1.0.1"
     }
   ]
 }
