@@ -15,13 +15,6 @@
       "name": "看剧AI",
       "url": "plugins/kanju-ai.js",
       "version": "1.0.0"
-    },
-    {
-      "description": "黄果短剧：AI短剧、AI漫剧，分类浏览、搜索与播放。",
-      "id": "huangguo",
-      "name": "黄果短剧",
-      "url": "plugins/huangguo.js",
-      "version": "1.0.0"
     }
   ]
 }
