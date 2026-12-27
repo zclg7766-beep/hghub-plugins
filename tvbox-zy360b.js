@@ -12,8 +12,8 @@ var rule = {
     lazy: 'js:var u=input.replace(/^https:\\/\\//,"http://");input={parse:0,url:u};',
     headers: {'User-Agent':'Mozilla/5.0'},
     timeout: 15000,
-    推荐: 'js:var r=JSON.parse(request(input));var d=[];(r.list||[]).forEach(function(it){d.push({title:it.vod_name,img:it.vod_pic?("http://images.weserv.nl/?url=ssl:"+it.vod_pic.replace(/^https?:\\/\\//,"")+"&output=jpg"):"",desc:it.vod_remarks||"",url:String(it.vod_id)})});setResult(d);',
-    一级: 'js:var r=JSON.parse(request(input));var d=[];(r.list||[]).forEach(function(it){d.push({title:it.vod_name,img:it.vod_pic?("http://images.weserv.nl/?url=ssl:"+it.vod_pic.replace(/^https?:\\/\\//,"")+"&output=jpg"):"",desc:it.vod_remarks||"",url:String(it.vod_id)})});setResult(d);',
-    搜索: 'js:var r=JSON.parse(request(input));var d=[];(r.list||[]).forEach(function(it){d.push({title:it.vod_name,img:it.vod_pic?("http://images.weserv.nl/?url=ssl:"+it.vod_pic.replace(/^https?:\\/\\//,"")+"&output=jpg"):"",desc:it.vod_remarks||"",url:String(it.vod_id)})});setResult(d);',
-    二级: 'js:var r=JSON.parse(request(input));var it=(r.list||[])[0]||{};var pu=(it.vod_play_url||"").replace(/https:\\/\\//g,"http://");VOD={vod_id:String(it.vod_id||""),vod_name:it.vod_name||"",vod_pic:it.vod_pic?("http://images.weserv.nl/?url=ssl:"+it.vod_pic.replace(/^https?:\\/\\//,"")+"&output=jpg"):"",vod_remarks:it.vod_remarks||"",vod_actor:it.vod_actor||"",vod_director:it.vod_director||"",vod_content:(it.vod_content||"").replace(/<[^>]+>/g,""),vod_play_from:it.vod_play_from||"在线播放",vod_play_url:pu};'
+    推荐: 'js:var r=JSON.parse(request(input));var d=[];(r.list||[]).forEach(function(it){d.push({title:it.vod_name,img:it.vod_pic||"",desc:it.vod_remarks||"",url:String(it.vod_id)})});setResult(d);',
+    一级: 'js:var r=JSON.parse(request(input));var d=[];(r.list||[]).forEach(function(it){d.push({title:it.vod_name,img:it.vod_pic||"",desc:it.vod_remarks||"",url:String(it.vod_id)})});setResult(d);',
+    搜索: 'js:var r=JSON.parse(request(input));var d=[];(r.list||[]).forEach(function(it){d.push({title:it.vod_name,img:it.vod_pic||"",desc:it.vod_remarks||"",url:String(it.vod_id)})});setResult(d);',
+    二级: 'js:var r=JSON.parse(request(input));var it=(r.list||[])[0]||{};var pu=(it.vod_play_url||"").replace(/https:\\/\\//g,"http://");VOD={vod_id:String(it.vod_id||""),vod_name:it.vod_name||"",vod_pic:it.vod_pic||"",vod_remarks:it.vod_remarks||"",vod_actor:it.vod_actor||"",vod_director:it.vod_director||"",vod_content:(it.vod_content||"").replace(/<[^>]+>/g,""),vod_play_from:it.vod_play_from||"在线播放",vod_play_url:pu};'
 };
