@@ -16,7 +16,7 @@
   {
    "name": "电视直播",
    "type": 0,
-   "url": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/Guovin/iptv-api/gd/output/result.m3u",
+   "url": "http://xsadwsd.kdns.fr/https://raw.githubusercontent.com/zclg7766-beep/hghub-plugins/main/yingxia-tv.m3u",
    "playerType": 1,
    "epg": "http://epg.51zmt.top:8000/api/diyp/?ch={name}&date={date}",
    "logo": "http://epg.112114.xyz/logo/{name}.png"
