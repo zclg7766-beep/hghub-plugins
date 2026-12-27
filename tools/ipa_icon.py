@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+"""万能换图标: IPA + 一张图片 -> 三版图标 (浅/深/着色) 换好输出 IPA.
+
+用法:
+  ipa_icon.py 输入.ipa 图片.png [-o 输出.ipa] [--mode auto|catalog|png]
+              [--scale 0.92] [--remove-bg auto|always|never]
+              [--light-bg auto|#FFFFFF] [--dark-bg #1C1C1E]
+              [--preview 预览.png] [--inspect] [--no-bump]
+
+标准 (chunlei 2026-12-27):
+  浅色不透明; 深色深灰底 #1C1C1E + 彩色符号; 着色透明底 + 亮灰度.
+  每个 app 更新保留旧图标: 把旧图标图片放进来即可.
+
+路线:
+  catalog  Assets.car 里已有主图标浅/深/着色 1024 rendition 时原地替换像素,
+           不重编 catalog, 保留界面资源和备用图标.
+  png      无 catalog, 或 catalog 缺深/着色版时: 删 Assets.car, 只放透明底
+           PNG 图标 (120/180/152/167), 系统自动生成深/着色 (映匣旧版机制).
+           代价: 备用图标失效, catalog 里的界面资源丢失 -- auto 模式会警告.
+  auto     能走 catalog 就走 catalog, 否则 png.
+
+依赖: Pillow, numpy, lzfse (catalog 路线). lzfse 缺失时自动借用
+~/workspace/*/venv 里已有的 lzfse.
+"""
+import argparse, glob, io, os, plistlib, re, struct, sys, zipfile
+
+try:
+    from PIL import Image, ImageDraw
+    import numpy as np
+except ImportError as e:
+    sys.exit(f"缺依赖 {e.name}: pip install pillow numpy")
+
+
+def load_lzfse():
+    try:
+        import lzfse
+        return lzfse
+    except ImportError:
+        pass
+    for pat in ("~/workspace/*/venv/lib/python*/site-packages",
+                "~/workspace/*/*/venv/lib/python*/site-packages"):
+        for d in sorted(glob.glob(os.path.expanduser(pat))):
+            if glob.glob(os.path.join(d, "lzfse*.so")) or \
+               glob.glob(os.path.join(d, "liblzfse*.so")):
+                sys.path.insert(0, d)
+                try:
+                    import lzfse
+                    return lzfse
+                except ImportError:
+                    sys.path.pop(0)
+    return None
+
+
+# ---------- 图片 -> 三版 ----------
+def parse_color(s):
+    s = s.lstrip("#")
+    return tuple(int(s[i:i + 2], 16) for i in (0, 2, 4)) + (255,)
+
+
+def corner_color(im):
+    a = np.asarray(im.convert("RGB")).astype(int)
+    h, w = a.shape[:2]
+    k = max(2, min(h, w) // 20)
+    patches = [a[:k, :k], a[:k, -k:], a[-k:, :k], a[-k:, -k:]]
+    meds = [np.median(p.reshape(-1, 3), axis=0) for p in patches]
+    spread = max(np.abs(meds[i] - meds[j]).max()
+                 for i in range(4) for j in range(i + 1, 4))
+    return np.median(meds, axis=0), spread
+
+
+def remove_bg(im, bg):
+    """按角落底色抠图, 边缘羽化. 返回 RGBA."""
+    a = np.asarray(im.convert("RGB")).astype(float)
+    dist = np.sqrt(((a - bg) ** 2).sum(axis=2))
+    alpha = np.clip((dist - 18) / 42.0, 0, 1) * 255
+    out = np.dstack([a, alpha]).astype(np.uint8)
+    return Image.fromarray(out, "RGBA")
+
+
+def make_variants(path, scale=0.92, remove="auto",
+                  light_bg="auto", dark_bg="#1C1C1E"):
+    src = Image.open(path).convert("RGBA")
+    has_alpha = src.getchannel("A").getextrema()[0] < 250
+    bg_rgb, spread = corner_color(src)
+    symbol, note = None, ""
+    if has_alpha:
+        symbol, note = src, "图片带透明底, 直接当符号"
+        light = (255, 255, 255, 255)
+    elif remove != "never" and (remove == "always" or spread < 40):
+        cand = remove_bg(src, bg_rgb)
+        frac = (np.asarray(cand.getchannel("A")) < 128).mean()
+        if 0.03 < frac < 0.92:
+            symbol = cand
+            note = f"按角落底色抠图 (底色 {tuple(int(x) for x in bg_rgb)}, 抠掉 {frac:.0%})"
+            light = tuple(int(x) for x in bg_rgb) + (255,)
+        else:
+            note = f"抠图比例异常 ({frac:.0%}), 按满版图处理"
+    if symbol is None:  # 满版图: 浅=原图, 深=压暗原图垫深灰边, 着色=灰度
+        note = note or "满版图 (角落底色不统一)"
+        full = src.resize((1024, 1024), Image.LANCZOS) \
+            if src.size != (1024, 1024) else src
+        # 居中裁方
+        w, h = src.size
+        s = min(w, h)
+        full = src.crop(((w - s) // 2, (h - s) // 2,
+                         (w + s) // 2, (h + s) // 2)).resize((1024, 1024), Image.LANCZOS)
+        light_im = full.convert("RGBA")
+        light_im.putalpha(255)
+        dark_im = Image.blend(full, Image.new("RGBA", (1024, 1024),
+                              parse_color(dark_bg)), 0.45)
+        dark_im.putalpha(255)
+        gray = np.asarray(full.convert("L")).astype(float)
+        tinted = Image.fromarray(np.dstack(
+            [np.clip(120 + gray * 0.53, 0, 255)] * 3 +
+            [np.full_like(gray, 255)]).astype(np.uint8), "RGBA")
+        # 满版着色不透明会发白的风险: 用亮度当 alpha 的反相不可靠, 保持不透明灰度
+        return light_im, dark_im, tinted, full, note
+
+    if light_bg != "auto":
+        light = parse_color(light_bg)
+    bbox = symbol.getchannel("A").getbbox()
+    if bbox:
+        symbol = symbol.crop(bbox)
+    size = max(1, int(1024 * scale))
+    w, h = symbol.size
+    r = min(size / w, size / h)
+    symbol = symbol.resize((max(1, int(w * r)), max(1, int(h * r))), Image.LANCZOS)
+    canvas = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
+    canvas.alpha_composite(symbol, ((1024 - symbol.width) // 2,
+                                    (1024 - symbol.height) // 2))
+    light_im = Image.new("RGBA", (1024, 1024), light)
+    light_im.alpha_composite(canvas)
+    dark_im = Image.new("RGBA", (1024, 1024), parse_color(dark_bg))
+    dark_im.alpha_composite(canvas)
+    # 着色: 透明底, 亮灰度 (200-255 按原亮度), alpha=符号遮罩
+    lum = np.asarray(canvas.convert("L")).astype(float)
+    gray = np.clip(200 + lum * 55 / 255.0, 0, 255)
+    alpha = np.asarray(canvas.getchannel("A")).astype(float)
+    tinted = Image.fromarray(np.dstack([gray, gray, gray, alpha]).astype(np.uint8), "RGBA")
+    return light_im, dark_im, tinted, canvas, note
+
+
+def make_preview(light, dark, tinted, out):
+    tiles = []
+    for im, bg in [(light, (255, 255, 255, 255)),
+                   (dark, (28, 28, 30, 255)),
+                   (tinted, (30, 70, 140, 255))]:  # 着色垫示例蓝
+        t = Image.new("RGBA", (1024, 1024), bg)
+        t.alpha_composite(im)
+        mask = Image.new("L", (1024, 1024), 0)
+        ImageDraw.Draw(mask).rounded_rectangle([0, 0, 1023, 1023], 225, fill=255)
+        t.putalpha(mask)
+        tiles.append(t.resize((341, 341), Image.LANCZOS))
+    prev = Image.new("RGBA", (341 * 3 + 40, 361), (128, 128, 128, 255))
+    for i, t in enumerate(tiles):
+        prev.alpha_composite(t, (10 + i * 351, 10))
+    prev.convert("RGB").save(out)
+
+
+# ---------- Assets.car ----------
+def car_blocks(car):
+    magic, ver, nb, ioff, ilen, voff, vlen = struct.unpack(">8s6I", car[:32])
+    count = struct.unpack(">I", car[ioff:ioff + 4])[0]
+    blocks = []
+    for i in range(count):
+        off, length = struct.unpack(">2I", car[ioff + 4 + i * 8:ioff + 12 + i * 8])
+        blocks.append(bytearray(car[off:off + length]) if length else bytearray())
+    return (magic, ver, nb, voff, vlen), blocks
+
+
+def car_rebuild(head, blocks, car):
+    magic, ver, nb, voff, vlen = head
+    out, idx = bytearray(512), []
+    for blk in blocks:
+        if not blk:
+            idx.append((0, 0)); continue
+        while len(out) % 16:
+            out.append(0)
+        idx.append((len(out), len(blk))); out += blk
+    while len(out) % 16:
+        out.append(0)
+    new_voff = len(out); out += car[voff:voff + vlen]
+    while len(out) % 16:
+        out.append(0)
+    new_ioff = len(out); out += struct.pack(">I", len(blocks))
+    for off, length in idx:
+        out += struct.pack(">2I", off, length)
+    out[:32] = struct.pack(">8s6I", magic, ver, nb, new_ioff,
+                           len(out) - new_ioff, new_voff, vlen)
+    return bytes(out)
+
+
+EXACT = {
+    "light": re.compile(r"^appicon(1024)?\.png$", re.I),
+    "dark": re.compile(r"^appicon(1024)?[-_ ]?dark\.png$", re.I),
+    "tinted": re.compile(r"^appicon(1024)?[-_ ]?tinted\.png$", re.I),
+}
+
+
+def classify_car(car):
+    """返回 {appearance: [block_index...]}, 非图标 ISTC 数."""
+    _, blocks = car_blocks(car)
+    found, other = {"light": [], "dark": [], "tinted": []}, 0
+    for i, blk in enumerate(blocks):
+        if len(blk) <= 288 or blk[:4] != b"ISTC":
+            continue
+        name = bytes(blk[40:168]).split(b"\0")[0].decode(errors="replace")
+        w, h = struct.unpack("<2I", blk[12:20])
+        hit = None
+        if w == 1024 and h == 1024:
+            for app, rx in EXACT.items():
+                if rx.match(name):
+                    hit = app; break
+        if hit:
+            found[hit].append(i)
+        else:
+            other += 1
+    return found, other
+
+
+def mlec(im, appearance, lzfse):
+    if appearance == "tinted":  # GA8: 灰+alpha, stride 2048
+        raw, stride, flag = im.convert("LA").tobytes(), 2048, 1
+    else:  # BGRA
+        r, g, b, a = im.split()
+        raw = Image.merge("RGBA", (b, g, r, a)).tobytes()
+        stride, flag = 4096, (3 if appearance == "light" else 1)
+    out = b"MLEC" + struct.pack("<3I", flag, 4, 4)
+    y = 0
+    for rows in (341, 341, 341, 1):
+        comp = lzfse.compress(raw[y * stride:(y + rows) * stride])
+        out += b"KCBC" + b"\0" * 8 + struct.pack("<2I", rows, len(comp)) + comp
+        y += rows
+    return out
+
+
+def patch_car(car, variants, lzfse):
+    found, _ = classify_car(car)
+    head, blocks = car_blocks(car)
+    bodies = {app: mlec(im, app, lzfse) for app, im in variants.items()}
+    replaced = {}
+    for app, idxs in found.items():
+        for i in idxs:
+            blk = blocks[i]
+            hdr = bytearray(blk[:288])
+            if app == "tinted":
+                hdr[24:28] = b" 8AG"
+                hdr[28:32] = struct.pack("<I", 2)
+                if struct.unpack("<2I", hdr[276:284]) == (1007, 4):
+                    hdr[284:288] = struct.pack("<I", 2048)
+            else:
+                hdr[24:28] = b"BGRA"
+                hdr[28:32] = struct.pack("<I", 4)
+                if struct.unpack("<2I", hdr[276:284]) == (1007, 4):
+                    hdr[284:288] = struct.pack("<I", 4096)
+            hdr[180:184] = struct.pack("<I", len(bodies[app]))
+            blocks[i] = bytearray(bytes(hdr) + bodies[app])
+            replaced[app] = replaced.get(app, 0) + 1
+    return car_rebuild(head, blocks, car), replaced
+
+
+# ---------- IPA ----------
+def find_app(zin):
+    apps = sorted({n.split("/")[1] for n in zin.namelist()
+                   if n.startswith("Payload/") and n.count("/") >= 2
+                   and n.split("/")[1].endswith(".app")})
+    if not apps:
+        sys.exit("不是 IPA: Payload 下没有 .app")
+    # 主 app = 有 Info.plist 且路径最短者
+    for a in apps:
+        if f"Payload/{a}/Info.plist" in zin.namelist():
+            return f"Payload/{a}/"
+    return f"Payload/{apps[0]}/"
+
+
+def bump_build(plist):
+    v = str(plist.get("CFBundleVersion", "1"))
+    if v.isdigit():
+        plist["CFBundleVersion"] = str(int(v) + 1)
+    elif re.fullmatch(r"[\d.]+", v):
+        parts = v.split("."); parts[-1] = str(int(parts[-1] or 0) + 1)
+        plist["CFBundleVersion"] = ".".join(parts)
+    else:
+        plist["CFBundleVersion"] = v + ".1"
+    return plist["CFBundleVersion"]
+
+
+PNG_SIZES = [("AppIcon60x60@2x.png", 120), ("AppIcon60x60@3x.png", 180),
+             ("AppIcon76x76@2x~ipad.png", 152),
+             ("AppIcon83.5x83.5@2x~ipad.png", 167)]
+
+
+def main():
+    ap = argparse.ArgumentParser(description="IPA + 图片 -> 换好三版图标的 IPA")
+    ap.add_argument("ipa"); ap.add_argument("image", nargs="?")
+    ap.add_argument("-o", "--out")
+    ap.add_argument("--mode", choices=["auto", "catalog", "png"], default="auto")
+    ap.add_argument("--scale", type=float, default=0.92, help="符号占图标比例")
+    ap.add_argument("--remove-bg", choices=["auto", "always", "never"], default="auto")
+    ap.add_argument("--light-bg", default="auto")
+    ap.add_argument("--dark-bg", default="#1C1C1E")
+    ap.add_argument("--preview", help="预览图路径 (默认与输出同名 .preview.png)")
+    ap.add_argument("--inspect", action="store_true", help="只检查包, 不改")
+    ap.add_argument("--no-bump", action="store_true")
+    args = ap.parse_args()
+
+    zin = zipfile.ZipFile(args.ipa)
+    prefix = find_app(zin)
+    plist = plistlib.loads(zin.read(prefix + "Info.plist"))
+    car_name = prefix + "Assets.car"
+    has_car = car_name in zin.namelist()
+    found, other = (classify_car(zin.read(car_name)) if has_car
+                    else ({"light": [], "dark": [], "tinted": []}, 0))
+    png_icons = [n for n in zin.namelist()
+                 if n.startswith(prefix) and "/" not in n[len(prefix):]
+                 and os.path.basename(n).lower().startswith("appicon")
+                 and n.lower().endswith(".png")]
+    print(f"app: {prefix}  bundle: {plist.get('CFBundleIdentifier')}  "
+          f"版本: {plist.get('CFBundleShortVersionString')} ({plist.get('CFBundleVersion')})")
+    print(f"Assets.car: {'有 ' + str(len(zin.read(car_name)) // 1024) + 'KB' if has_car else '无'}"
+          f"  主图标 rendition: " +
+          ", ".join(f"{k}x{len(v)}" for k, v in found.items()) +
+          f"  其他 ISTC: {other}  PNG 图标: {len(png_icons)}")
+    catalog_ok = has_car and all(found[k] for k in found)
+    mode = args.mode
+    if mode == "auto":
+        mode = "catalog" if catalog_ok else "png"
+    print(f"路线: {mode}" + ("" if catalog_ok or mode == "png"
+          else " (catalog 缺版, 强制 catalog 会失败)"))
+    if args.inspect:
+        return
+    if not args.image:
+        sys.exit("缺图片参数")
+    if mode == "catalog" and not catalog_ok:
+        sys.exit("catalog 缺浅/深/着色任一版, 原地替换不了. 用 --mode png "
+                 "(删 catalog 走 PNG 自动生成) 或先给包补齐三版 rendition.")
+    if mode == "png" and has_car:
+        print(f"警告: 将删除 Assets.car ({len(zin.read(car_name))//1024}KB, "
+              f"含 {other} 个非主图标 ISTC): 备用图标失效, 界面资源可能丢失.")
+
+    light, dark, tinted, symbol, note = make_variants(
+        args.image, args.scale, args.remove_bg, args.light_bg, args.dark_bg)
+    print(f"图片处理: {note}")
+    variants = {"light": light, "dark": dark, "tinted": tinted}
+
+    out = args.out or re.sub(r"\.ipa$", "", args.ipa, flags=re.I) + "-icon.ipa"
+    preview = args.preview or re.sub(r"\.ipa$", "", out, flags=re.I) + ".preview.png"
+    make_preview(light, dark, tinted, preview)
+
+    new_car, replaced = None, {}
+    if mode == "catalog":
+        lzfse = load_lzfse()
+        if lzfse is None:
+            sys.exit("缺 lzfse (catalog 路线需要): pip install pylzfse, "
+                     "或用 --mode png")
+        new_car, replaced = patch_car(zin.read(car_name), variants, lzfse)
+        print(f"catalog 已替换: {replaced}")
+        if len(found["light"]) > max(len(found["dark"]), len(found["tinted"])) * 2:
+            print("注意: 浅色 rendition 远多于深/着色 (含备用图标同名), "
+                  "已全部替换成新图标, 备用图标将与主图标相同.")
+
+    if not args.no_bump:
+        print(f"build: {plist.get('CFBundleVersion')} -> {bump_build(plist)}")
+
+    # PNG 路线: 透明底符号 PNG + plist 只写 IconFiles
+    extra = {}
+    if mode == "png":
+        for name, size in PNG_SIZES:
+            buf = io.BytesIO()
+            symbol.resize((size, size), Image.LANCZOS).save(buf, "PNG")
+            extra[prefix + name] = buf.getvalue()
+        primary = {"CFBundleIconFiles": ["AppIcon60x60", "AppIcon76x76"]}
+        plist["CFBundleIcons"] = {"CFBundlePrimaryIcon": primary}
+        plist["CFBundleIcons~ipad"] = {"CFBundlePrimaryIcon": primary}
+    new_plist = plistlib.dumps(plist, fmt=plistlib.FMT_BINARY)
+
+    # catalog 路线: 回退 PNG 换浅色版
+    fallback = {}
+    if mode == "catalog":
+        for n in png_icons:
+            try:
+                old = Image.open(io.BytesIO(zin.read(n)))
+                buf = io.BytesIO()
+                light.resize(old.size, Image.LANCZOS).save(buf, "PNG")
+                fallback[n] = buf.getvalue()
+            except Exception:
+                pass
+
+    skip = set()
+    if mode == "png":
+        skip.add(car_name)
+        skip.update(png_icons)  # 旧 PNG 图标全换新尺寸集
+    written = set()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for item in zin.infolist():
+            if item.filename in skip or item.filename in written:
+                continue
+            if item.filename == car_name and new_car is not None:
+                data = new_car
+            elif item.filename == prefix + "Info.plist":
+                data = new_plist
+            elif item.filename in fallback:
+                data = fallback[item.filename]
+            elif item.filename in extra:
+                data = extra.pop(item.filename)
+            else:
+                data = zin.read(item.filename)
+            z.writestr(item, data)
+            written.add(item.filename)
+        for name, data in extra.items():
+            z.writestr(name, data)
+
+    # 自检: 重开输出包核对
+    z2 = zipfile.ZipFile(out)
+    assert z2.testzip() is None, "zip 损坏"
+    p2 = plistlib.loads(z2.read(prefix + "Info.plist"))
+    checks = [f"bundle={p2.get('CFBundleIdentifier')}",
+              f"build={p2.get('CFBundleVersion')}"]
+    if mode == "catalog":
+        f2, _ = classify_car(z2.read(car_name))
+        checks.append("rendition=" + ",".join(f"{k}x{len(v)}" for k, v in f2.items()))
+        assert all(f2[k] for k in f2)
+    else:
+        assert car_name not in z2.namelist()
+        for name, size in PNG_SIZES:
+            im = Image.open(io.BytesIO(z2.read(prefix + name)))
+            assert im.size == (size, size) and im.getpixel((0, 0))[3] == 0, name
+        checks.append("PNG 透明底 x4 角 alpha=0")
+    # 三版像素自检
+    assert light.getpixel((0, 0))[3] == 255
+    assert dark.getpixel((0, 0))[:3] == parse_color(args.dark_bg)[:3]
+    if symbol.getpixel((0, 0))[3] == 0:
+        assert tinted.getpixel((0, 0))[3] == 0
+    print("自检通过: " + "  ".join(checks))
+    print(f"输出: {out} ({os.path.getsize(out)//1024}KB)  预览: {preview}")
+    print("提醒: 需自签; 签名关「替换图标」和克隆改包名; 能删旧版重装最好清图标缓存.")
+
+
+if __name__ == "__main__":
+    main()
