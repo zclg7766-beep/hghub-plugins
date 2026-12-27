@@ -1,10 +1,10 @@
-// 看剧AI HGhub 插件 v1.0.0（2026-12-11 实测：片库/搜索/详情/选集/播放接口）
+// 看剧AI HGhub 插件 v1.0.1（2026-12-11 实测：片库/搜索/详情/选集/播放接口）
 export const meta = {
   id: 'kanju-ai',
   name: '看剧AI',
-  version: '1.0.0',
+  version: '1.0.1',
   protocol: 1,
-  description: '看剧AI：电影、电视剧、动漫、综艺、短剧，分类浏览与搜索播放。',
+  description: '看剧AI：电影、电视剧、动漫、综艺、短剧，分类浏览与搜索播放，含 m3u8 广告段过滤。',
   author: 'community',
   kind: 'source',
   linkDomains: ['kanju.ai', 'kanju87.com'],
@@ -150,7 +150,158 @@ export default function (hg) {
     }
   }
 
+
+  // ── m3u8 广告段过滤（transformResource, kind=playlist） ──
+  // 规则源自 TVBox 成熟规则：魔都/如意/快看/U酷/ikun/qihubf 的
+  // DISCONTINUITY + KEY:METHOD=NONE 广告组、量子长文件名广告段、
+  // 非凡/卧龙/星星小广告组、暴风 adjump、海外看/索尼固定时长广告段。
+  // 保守原则：删不准就不删；删除比例超 40% 或删空则原样返回。
+  function decodeUtf8(bytes) {
+    let out = '';
+    for (let i = 0; i < bytes.length;) {
+      const b = bytes[i];
+      if (b < 0x80) { out += String.fromCharCode(b); i++; }
+      else if (b >= 0xc2 && b < 0xe0 && i + 1 < bytes.length) {
+        out += String.fromCharCode(((b & 31) << 6) | (bytes[i + 1] & 63)); i += 2;
+      } else if (b >= 0xe0 && b < 0xf0 && i + 2 < bytes.length) {
+        out += String.fromCharCode(((b & 15) << 12) | ((bytes[i + 1] & 63) << 6) | (bytes[i + 2] & 63)); i += 3;
+      } else if (b >= 0xf0 && i + 3 < bytes.length) {
+        const cp = ((b & 7) << 18) | ((bytes[i + 1] & 63) << 12) | ((bytes[i + 2] & 63) << 6) | (bytes[i + 3] & 63);
+        out += String.fromCodePoint(cp); i += 4;
+      } else { out += '\ufffd'; i++; }
+    }
+    return out;
+  }
+
+  function stripAdsFromPlaylist(text, playlistUrl) {
+    if (!text.startsWith('#EXTM3U') || text.includes('#EXT-X-STREAM-INF')) return null;
+    let host = '';
+    try { host = new URL(playlistUrl).hostname.toLowerCase(); } catch (e) {}
+    const lines = text.split(/\r?\n/);
+    const header = [], footer = [], blocks = [];
+    let pending = [], cur = null, seenSegment = false;
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line) continue;
+      if (cur) {
+        if (line.startsWith('#')) { cur.mid.push(line); continue; }
+        cur.uri = line; blocks.push(cur); cur = null; seenSegment = true; continue;
+      }
+      if (line.startsWith('#EXTINF')) {
+        const m = line.match(/^#EXTINF:([0-9.]+)/);
+        cur = { lead: pending, extinf: line, mid: [], uri: '', dur: m ? Number(m[1]) : 0 };
+        pending = [];
+      } else if (!seenSegment && !line.startsWith('#EXT-X-DISCONTINUITY')) {
+        header.push(line);
+      } else {
+        pending.push(line);
+      }
+    }
+    if (cur) return null;
+    footer.push(...pending);
+    if (blocks.length < 3) return null;
+
+    // 每段的有效 KEY 与是否以 DISCONTINUITY 开头
+    let keyLine = null;
+    for (const h of header) if (h.startsWith('#EXT-X-KEY')) keyLine = h;
+    for (const b of blocks) {
+      b.disc = b.lead.some(l => l.startsWith('#EXT-X-DISCONTINUITY'));
+      for (const l of b.lead) if (l.startsWith('#EXT-X-KEY')) keyLine = l;
+      b.key = keyLine;
+      b.keyNone = !keyLine || /METHOD=NONE/.test(keyLine);
+      const base = b.uri.split('?')[0].split('/').pop() || '';
+      b.base = base;
+    }
+    const hasAes = blocks.some(b => b.key && /METHOD=AES-128/.test(b.key));
+    const remove = new Set();
+
+    // 1) adjump 广告段（暴风等）
+    blocks.forEach((b, i) => { if (/adjump/i.test(b.uri)) remove.add(i); });
+
+    // 2) 量子长文件名广告段：长名段是少数时才删
+    if (/(^|\.)(vip|hd)\.lz|cdnlz|lzcdn/.test(host)) {
+      const longIdx = blocks.map((b, i) => i).filter(i => /^[a-z0-9]{18,}\.ts$/i.test(blocks[i].base));
+      if (longIdx.length && longIdx.length < blocks.length / 2) longIdx.forEach(i => remove.add(i));
+    }
+
+    // 3) 海外看/索尼固定时长广告段
+    const fixedDur = host.includes('haiwaikan') ? [8.16, 8.1748, 10.0099, 10.3333, 10.85, 12.33, 16.0599]
+      : host.includes('suonizy') ? [15.1666, 15.2666] : null;
+    if (fixedDur) blocks.forEach((b, i) => {
+      if (fixedDur.some(d => Math.abs(b.dur - d) < 0.001)) remove.add(i);
+    });
+
+    // 按 DISCONTINUITY 切组
+    const groups = [];
+    blocks.forEach((b, i) => {
+      if (i === 0 || b.disc) groups.push([]);
+      groups[groups.length - 1].push(i);
+    });
+
+    // 4) KEY:NONE 广告组：正片加密、广告不加密且被 DISCONTINUITY 包裹
+    if (hasAes) {
+      const noneCount = blocks.filter(b => b.keyNone).length;
+      if (noneCount && noneCount < blocks.length * 0.3) {
+        for (const g of groups) {
+          if (!g.every(i => blocks[i].keyNone)) continue;
+          const dur = g.reduce((a, i) => a + blocks[i].dur, 0);
+          const bounded = blocks[g[0]].disc || g[0] === 0;
+          if (bounded && dur <= 180) g.forEach(i => remove.add(i));
+        }
+      }
+    }
+
+    // 5) 非凡/卧龙/星星：DISCONTINUITY 包裹的小组即广告
+    if (/ffzy|cdn\.wl|ulivetv/.test(host) && groups.length > 1) {
+      for (const g of groups) {
+        const dur = g.reduce((a, i) => a + blocks[i].dur, 0);
+        if (g.length <= 6 && dur <= 90 && g.length < blocks.length / 2) g.forEach(i => remove.add(i));
+      }
+    }
+
+    if (!remove.size || remove.size > blocks.length * 0.4 || remove.size >= blocks.length) return null;
+
+    // 重组：KEY 状态按保留段的有效 KEY 重新发出，避免删广告组后密钥错位
+    const out = [...header.filter(h => !h.startsWith('#EXT-X-KEY'))];
+    let emittedKey = undefined, emittedAny = false, lastDisc = false;
+    blocks.forEach((b, i) => {
+      if (remove.has(i)) return;
+      for (const l of b.lead) {
+        if (l.startsWith('#EXT-X-KEY')) continue;
+        if (l.startsWith('#EXT-X-DISCONTINUITY')) {
+          if (!emittedAny || lastDisc) continue;
+          out.push(l); lastDisc = true; continue;
+        }
+        out.push(l); lastDisc = false;
+      }
+      const wantKey = b.key || null;
+      if (wantKey !== emittedKey) {
+        if (wantKey) out.push(wantKey);
+        else if (emittedKey) out.push('#EXT-X-KEY:METHOD=NONE');
+        emittedKey = wantKey; lastDisc = false;
+      }
+      out.push(b.extinf, ...b.mid, b.uri);
+      emittedAny = true; lastDisc = false;
+    });
+    for (const f of footer) {
+      if (f.startsWith('#EXT-X-DISCONTINUITY')) continue;
+      out.push(f);
+    }
+    if (!out.some(l => l.startsWith('#EXT-X-ENDLIST'))) out.push('#EXT-X-ENDLIST');
+    return out.join('\n') + '\n';
+  }
+
   return {
+    transformResource({ kind, name, url, data }) {
+      if (kind !== 'playlist' || name !== 'strip-ads' || !data) return { data };
+      try {
+        const cleaned = stripAdsFromPlaylist(decodeUtf8(data), url || '');
+        if (!cleaned) return { data };
+        return { data: new Uint8Array(utf8(cleaned)), contentType: 'application/vnd.apple.mpegurl' };
+      } catch (e) {
+        return { data };
+      }
+    },
     home: {
       async getSections({ cursor }, ctx) {
         const data = await api('/v1/feed/home', { scope: 'public', mode: 'preview', sections: 3, cards: 10, cursor }, ctx);
@@ -248,6 +399,7 @@ export default function (hg) {
         return {
           servers: lines.map(l => ({ id: keyOf(l), label: l.label || l.provider_name || l.id })),
           streams: [{ url: line.url, ...(format ? { format } : { kind: 'external' }),
+            ...(format === 'hls' ? { transforms: { playlist: { type: 'plugin', name: 'strip-ads' } } } : {}),
             label: line.label, serverId: keyOf(selected) }],
           ...(expires && Number.isFinite(Number(expires)) ? { expiresAt: Number(expires) * 1000 } : {}),
         };
