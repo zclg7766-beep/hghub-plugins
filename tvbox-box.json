@@ -200,6 +200,18 @@
    "regex": [
     "#EXTINF.*?\\s+.*?adjump.*?\\.ts\\s+"
    ]
+  },
+  {
+   "name": "360广告",
+   "hosts": [
+    "maowushi",
+    "360zy",
+    "360zyx"
+   ],
+   "regex": [
+    "#EXT-X-DISCONTINUITY\\r*\\n*#EXT-X-KEY:METHOD=NONE\\r*\\n*#EXTINF:.*?,[\\s\\S]*?#EXT-X-DISCONTINUITY",
+    "#EXT-X-DISCONTINUITY\\r*\\n*#EXT-X-KEY:METHOD=NONE\\r*\\n*#EXTINF:.*?,[\\s\\S]*?(?=#EXT-X-ENDLIST)"
+   ]
   }
  ]
 }
