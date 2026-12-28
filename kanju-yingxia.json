@@ -8,7 +8,11 @@
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 0
-    }
+    },
+    
+    {"key": "ruyi_cms", "name": "如意影视", "type": 1, "api": "http://cj.rycjapi.com/api.php/provide/vod/", "searchable": 1, "quickSearch": 1, "filterable": 0},
+    {"key": "lzi_cms", "name": "量子影视", "type": 1, "api": "https://cj.lziapi.com/api.php/provide/vod/", "searchable": 1, "quickSearch": 1, "filterable": 0},
+    {"key": "modou_cms", "name": "魔都影视", "type": 1, "api": "https://www.mdzyapi.com/api.php/provide/vod/", "searchable": 1, "quickSearch": 1, "filterable": 0}
   ],
   "ads": [
     "ae01.alicdn.com",
