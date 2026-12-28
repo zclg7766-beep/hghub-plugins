@@ -22,6 +22,13 @@
       "name": "AVBebe",
       "url": "plugins/avbebe.js",
       "version": "1.0.7"
+    },
+    {
+      "description": "XNXX Live Cams：分类、搜索与 HLS 直播播放。",
+      "id": "xnxx-livecams",
+      "name": "XNXX Live",
+      "url": "plugins/xnxx-livecams.js",
+      "version": "1.0.0"
     }
   ]
 }
