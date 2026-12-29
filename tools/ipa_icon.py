@@ -7,17 +7,30 @@
               [--light-bg auto|#FFFFFF] [--dark-bg #1C1C1E]
               [--preview 预览.png] [--inspect] [--no-bump]
 
-标准 (chunlei 2026-12-27):
-  浅色不透明; 深色深灰底 #1C1C1E + 彩色符号; 着色透明底 + 亮灰度.
+标准 (chunlei 2026-12-27, 2026-12-29 映匣 1.8.69 实测修正):
+  图标用透明底符号 PNG, 系统自动生成浅/深/着色三版.
   每个 app 更新保留旧图标: 把旧图标图片放进来即可.
 
+总结教训 (2026-12-29 映匣 1.8.69, 折腾多版后实测):
+  1. catalog 路线原地替换三版 rendition 不可靠: 深色能生效,
+     着色版系统不认、不变色 (透明底亮灰/不透明黑底都试过);
+     删掉备用图标后深/着色都不变. 不要再走这条路换主图标.
+  2. 正确做法 = pngkeep 路线: 从原包改, 不叠加改过的包;
+     plist 只写 CFBundleIconFiles, 不写 CFBundleIconName;
+     放透明底符号 PNG (120/180/152/167), 系统自动生成三版;
+     Assets.car 原样保留 (里面有界面资源, 删了应用会缺图);
+     删 CFBundleAlternateIcons 自带备用图标 (只有浅色版,
+     选中后着色不变色还会盖掉主图标).
+  3. Antunes 就是透明底 PNG 路线, 深/着色一直正常, 可作参照.
+  4. 应用内的图标选择/商店等入口写死在程序里, 改文件删不掉.
+  5. 预览图第三张垫的蓝色只是示意, 不是实际着色效果.
+
 路线:
-  catalog  Assets.car 里已有主图标浅/深/着色 1024 rendition 时原地替换像素,
-           不重编 catalog, 保留界面资源和备用图标.
-  png      无 catalog, 或 catalog 缺深/着色版时: 删 Assets.car, 只放透明底
-           PNG 图标 (120/180/152/167), 系统自动生成深/着色 (映匣旧版机制).
-           代价: 备用图标失效, catalog 里的界面资源丢失 -- auto 模式会警告.
-  auto     能走 catalog 就走 catalog, 否则 png.
+  pngkeep  推荐. 透明底 PNG 符号 + 保留 Assets.car 界面资源 +
+           删备用图标, 系统自动生成三版 (2026-12-29 实测有效).
+  png      同上但删 Assets.car, 界面资源会丢失, 一般不要用.
+  catalog  原地替换 rendition, 着色不变色, 已弃用 (仅 --inspect 参考).
+  auto     默认 pngkeep.
 
 依赖: Pillow, numpy, lzfse (catalog 路线). lzfse 缺失时自动借用
 ~/workspace/*/venv 里已有的 lzfse.
@@ -132,10 +145,11 @@ def make_variants(path, scale=0.92, remove="auto",
     light_im.alpha_composite(canvas)
     dark_im = Image.new("RGBA", (1024, 1024), parse_color(dark_bg))
     dark_im.alpha_composite(canvas)
-    # 着色: 透明底, 亮灰度 (200-255 按原亮度), alpha=符号遮罩
+    # 着色: 不透明黑底 + 浅灰符号 (2026-12-29 教训: 透明底+亮灰会被系统渲染成白色)
     lum = np.asarray(canvas.convert("L")).astype(float)
-    gray = np.clip(200 + lum * 55 / 255.0, 0, 255)
     alpha = np.asarray(canvas.getchannel("A")).astype(float)
+    gray = np.where(alpha > 128, np.clip(90 + lum * 0.65, 0, 255), 0)
+    alpha = np.full_like(alpha, 255)
     tinted = Image.fromarray(np.dstack([gray, gray, gray, alpha]).astype(np.uint8), "RGBA")
     return light_im, dark_im, tinted, canvas, note
 
@@ -220,7 +234,7 @@ def classify_car(car):
 
 def mlec(im, appearance, lzfse):
     if appearance == "tinted":  # GA8: 灰+alpha, stride 2048
-        raw, stride, flag = im.convert("LA").tobytes(), 2048, 1
+        raw, stride, flag = im.convert("LA").tobytes(), 2048, 3
     else:  # BGRA
         r, g, b, a = im.split()
         raw = Image.merge("RGBA", (b, g, r, a)).tobytes()
@@ -294,7 +308,7 @@ def main():
     ap = argparse.ArgumentParser(description="IPA + 图片 -> 换好三版图标的 IPA")
     ap.add_argument("ipa"); ap.add_argument("image", nargs="?")
     ap.add_argument("-o", "--out")
-    ap.add_argument("--mode", choices=["auto", "catalog", "png"], default="auto")
+    ap.add_argument("--mode", choices=["auto", "catalog", "png", "pngkeep"], default="auto")
     ap.add_argument("--scale", type=float, default=0.92, help="符号占图标比例")
     ap.add_argument("--remove-bg", choices=["auto", "always", "never"], default="auto")
     ap.add_argument("--light-bg", default="auto")
@@ -302,6 +316,9 @@ def main():
     ap.add_argument("--preview", help="预览图路径 (默认与输出同名 .preview.png)")
     ap.add_argument("--inspect", action="store_true", help="只检查包, 不改")
     ap.add_argument("--no-bump", action="store_true")
+    ap.add_argument("--remove-alternate", action="store_true",
+                    help="删掉全部备用图标 (CFBundleAlternateIcons), 只留主图标; "
+                         "备用图标无着色版, 选中后着色模式会变白")
     args = ap.parse_args()
 
     zin = zipfile.ZipFile(args.ipa)
@@ -321,10 +338,16 @@ def main():
           f"  主图标 rendition: " +
           ", ".join(f"{k}x{len(v)}" for k, v in found.items()) +
           f"  其他 ISTC: {other}  PNG 图标: {len(png_icons)}")
+    alt = sum(len(plist.get(k, {}).get("CFBundleAlternateIcons", {}))
+              for k in ("CFBundleIcons", "CFBundleIcons~ipad"))
+    if alt:
+        print(f"注意: 有备用图标 {alt // 2} 个 (只有浅色版, 无着色版, "
+              f"选中后着色模式会变白并盖掉主图标); "
+              f"加 --remove-alternate 可全部删掉.")
     catalog_ok = has_car and all(found[k] for k in found)
     mode = args.mode
     if mode == "auto":
-        mode = "catalog" if catalog_ok else "png"
+        mode = "pngkeep"  # 2026-12-29 实测: catalog 着色不变色
     print(f"路线: {mode}" + ("" if catalog_ok or mode == "png"
           else " (catalog 缺版, 强制 catalog 会失败)"))
     if args.inspect:
@@ -359,12 +382,17 @@ def main():
             print("注意: 浅色 rendition 远多于深/着色 (含备用图标同名), "
                   "已全部替换成新图标, 备用图标将与主图标相同.")
 
+    if args.remove_alternate:
+        for k in ("CFBundleIcons", "CFBundleIcons~ipad"):
+            if isinstance(plist.get(k), dict):
+                plist[k].pop("CFBundleAlternateIcons", None)
+        print("已删掉全部备用图标, 只留主图标.")
     if not args.no_bump:
         print(f"build: {plist.get('CFBundleVersion')} -> {bump_build(plist)}")
 
-    # PNG 路线: 透明底符号 PNG + plist 只写 IconFiles
+    # PNG 路线: 透明底符号 PNG + plist 只写 IconFiles (不写 IconName)
     extra = {}
-    if mode == "png":
+    if mode in ("png", "pngkeep"):
         for name, size in PNG_SIZES:
             buf = io.BytesIO()
             symbol.resize((size, size), Image.LANCZOS).save(buf, "PNG")
@@ -372,6 +400,7 @@ def main():
         primary = {"CFBundleIconFiles": ["AppIcon60x60", "AppIcon76x76"]}
         plist["CFBundleIcons"] = {"CFBundlePrimaryIcon": primary}
         plist["CFBundleIcons~ipad"] = {"CFBundlePrimaryIcon": primary}
+        print("已删自带备用图标, 图标走透明底 PNG, 系统自动生成三版.")
     new_plist = plistlib.dumps(plist, fmt=plistlib.FMT_BINARY)
 
     # catalog 路线: 回退 PNG 换浅色版
@@ -387,8 +416,9 @@ def main():
                 pass
 
     skip = set()
-    if mode == "png":
-        skip.add(car_name)
+    if mode in ("png", "pngkeep"):
+        if mode == "png":
+            skip.add(car_name)  # pngkeep 保留 Assets.car 界面资源
         skip.update(png_icons)  # 旧 PNG 图标全换新尺寸集
     written = set()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
@@ -421,7 +451,8 @@ def main():
         checks.append("rendition=" + ",".join(f"{k}x{len(v)}" for k, v in f2.items()))
         assert all(f2[k] for k in f2)
     else:
-        assert car_name not in z2.namelist()
+        if mode == "png":
+            assert car_name not in z2.namelist()
         for name, size in PNG_SIZES:
             im = Image.open(io.BytesIO(z2.read(prefix + name)))
             assert im.size == (size, size) and im.getpixel((0, 0))[3] == 0, name
@@ -430,7 +461,7 @@ def main():
     assert light.getpixel((0, 0))[3] == 255
     assert dark.getpixel((0, 0))[:3] == parse_color(args.dark_bg)[:3]
     if symbol.getpixel((0, 0))[3] == 0:
-        assert tinted.getpixel((0, 0))[3] == 0
+        assert tinted.getpixel((0, 0)) == (0, 0, 0, 255), '着色版必须不透明黑底'
     print("自检通过: " + "  ".join(checks))
     print(f"输出: {out} ({os.path.getsize(out)//1024}KB)  预览: {preview}")
     print("提醒: 需自签; 签名关「替换图标」和克隆改包名; 能删旧版重装最好清图标缓存.")
