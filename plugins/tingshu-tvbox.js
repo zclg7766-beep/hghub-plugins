@@ -1,5 +1,6 @@
-// 七猫听书 映匣/TVBox JS 源 v1.0.0（2026-12-29 实测接口）
-// 内容以完结/免费/热门为主：分类默认完结榜、热播榜在前，列表标注完结与集数。
+// 七猫听书 映匣/TVBox JS 源 v1.1.0（2026-12-29 实测接口）
+// 只保留真人朗读，不要 AI/TTS：榜单/分类/搜索过滤掉 AI 版（audio_type=3），
+// 详情只给真人专辑线路。内容以完结/免费/热门为主，列表标注完结与集数。
 // 接口约定同 kanju-tvbox.js：host 提供 req(url,{method,headers,data}) -> {code,content,headers}
 // 签名 sign = md5(排序后的 k=v 拼接 + KEY)，纯 JS MD5，无需 host crypto。
 
@@ -94,12 +95,14 @@ function albumIdOf(row) {
   return '';
 }
 
+// 只留真人：audio_type=1 是真人专辑，=3 是 AI/TTS 书；
+// 榜单/分类接口不带 audio_type 的条目实测均为真人专辑，保留。
+function isReal(row) {
+  return row.audio_type == null || String(row.audio_type) === '1';
+}
+
 function vod(row, forceOver) {
-  const remarks = [];
-  const at = String(row.audio_type == null ? '' : row.audio_type);
-  if (at === '1') remarks.push('真人');
-  else if (at === '2') remarks.push('多角色');
-  else if (at) remarks.push('AI');
+  const remarks = ['真人'];
   const ov = String(row.is_over == null ? '' : row.is_over);
   if (ov === '1' || forceOver) remarks.push('完结');
   else if (ov === '0') remarks.push('连载');
@@ -117,7 +120,7 @@ function vod(row, forceOver) {
 
 function listResult(data, page, hasMore, forceOver) {
   const books = (data && data.data && data.data.books) || [];
-  const list = books.filter(b => albumIdOf(b)).map(b => vod(b, forceOver));
+  const list = books.filter(b => albumIdOf(b) && isReal(b)).map(b => vod(b, forceOver));
   return JSON.stringify({
     page,
     pagecount: hasMore && list.length ? page + 1 : page,
@@ -158,7 +161,7 @@ async function homeVod() {
     read_preference: '', book_privacy: '1', gender: '3', imei_ip: IMEI,
   }));
   const books = (data && data.data && data.data.books) || [];
-  return JSON.stringify({ list: books.filter(b => albumIdOf(b)).map(b => vod(b, true)) });
+  return JSON.stringify({ list: books.filter(b => albumIdOf(b) && isReal(b)).map(b => vod(b, true)) });
 }
 
 async function category(tid, pg, filter, extend) {
@@ -186,7 +189,9 @@ async function search(wd, quick, pg) {
   const data = await api('https://api-bc.wtzw.com/search/v1/words?' + query({
     wd: String(wd), tab: '1', page: String(page), gender: '3', imei_ip: IMEI,
   }));
-  const books = (data && data.data && data.data.books) || [];
+  // 搜索结果带 audio_type，只留真人（=1），AI 版（=3）过滤掉
+  const books = ((data && data.data && data.data.books) || [])
+    .filter(b => String(b.audio_type) === '1');
   // 完结的排前面
   books.sort((a, b) => (String(b.is_over) === '1' ? 1 : 0) - (String(a.is_over) === '1' ? 1 : 0));
   return listResult({ data: { books } }, page, books.length >= 10);
@@ -200,17 +205,14 @@ async function detail(id) {
   const aid = String(Array.isArray(id) ? id[0] : id);
   const d = await api('https://api-bc.wtzw.com/api/v2/album/detail?' + query({ album_id: aid, imei_ip: IMEI }));
   const book = (d && d.data && d.data.book) || {};
-  const bid = book.id ? String(book.id) : '';
   const lines = []; // {name, eps}
 
-  // 音色表：type5=AI/TTS（优先 10 多角色对话），type3=真人专辑
+  // 音色表：只认 type3=真人专辑；type5=AI/TTS 一律不用
   let voices = [];
   try {
     const pi = await api('https://api-ks.wtzw.com/api/v1/get-player-info?' + query({ album_id: aid, book_id: aid, imei_ip: IMEI }));
     voices = (pi && pi.data && pi.data.voice_list) || [];
   } catch (e) {}
-  const ttsVoice = voices.find(v => String(v.voice_id) === '10' && String(v.voice_type) === '5')
-    || voices.find(v => String(v.voice_type) === '5');
   const realVoice = voices.find(v => String(v.voice_type) === '3');
 
   // 真人专辑链
@@ -226,21 +228,7 @@ async function detail(id) {
     }
   } catch (e) {}
 
-  // AI/TTS 链（小说章节表 + listen）
-  if (ttsVoice && bid) {
-    try {
-      const toc = await api('https://xiaoshuo.wtzw.com/api/v1/chapter/chapter-list?' + query({ id: bid, qma: '1', imei_ip: IMEI }));
-      const cl = (toc && toc.data && (toc.data.chapter_lists || toc.data.chapter_list)) || [];
-      if (cl.length) {
-        lines.push({
-          name: String(ttsVoice.voice_name || 'AI朗读').replace(/[$#]/g, ' '),
-          eps: cl.map((t, i) => epName(t, i) + '$T|' + bid + '|' + t.id + '|' + (t.content_md5 || '') + '|' + ttsVoice.voice_id).join('#'),
-        });
-      }
-    } catch (e) {}
-  }
-
-  const remarks = [];
+  const remarks = ['真人'];
   if (String(book.is_over) === '1') remarks.push('完结');
   else if (String(book.is_over) === '0') remarks.push('连载');
   if (book.chapter_list_desc) remarks.push(strip(book.chapter_list_desc));
@@ -269,14 +257,8 @@ async function play(flag, id, vipFlags) {
     }));
     const l = (d && d.data && (d.data.voice_list || d.data.chapter_list)) || [];
     if (l.length) url = String(l[0].voice_url || '');
-  } else if (parts[0] === 'T') {
-    const d = await api('https://api-ks.wtzw.com/api/v1/listen/preload-chapter-list?' + query({
-      book_id: parts[1], chapter_id: parts[2], voice_id: parts[4] || '8',
-      content_md5: parts[3] || '', imei_ip: IMEI,
-    }));
-    const l = (d && d.data && (d.data.voice_list || d.data.chapter_list)) || [];
-    if (l.length) url = String(l[0].voice_url || '');
   }
+  // 只播真人专辑链（A），AI/TTS 链已删除
   if (!url) return JSON.stringify({ parse: 0, url: '' });
   return JSON.stringify({
     parse: 0,
