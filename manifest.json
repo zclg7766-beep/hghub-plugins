@@ -29,13 +29,6 @@
       "name": "XNXX Live",
       "url": "plugins/xnxx-livecams.js",
       "version": "1.0.0"
-    },
-    {
-      "description": "BiliTV：AI原创短剧，分类、搜索与免费预览播放。",
-      "id": "bilitv",
-      "name": "BiliTV",
-      "url": "plugins/bilitv.js",
-      "version": "1.0.0"
     }
   ]
 }
