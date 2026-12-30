@@ -99,10 +99,6 @@ http://play1-qk.nmtv.cn/live/1769652018126032.m3u8
 http://198.204.228.26/live/xjws.m3u8
 #EXTINF:-1 tvg-name="西藏卫视" tvg-logo="https://live.fanmingming.cn/tv/西藏卫视.png" group-title="卫视频道",西藏卫视
 http://120.76.248.139/live/bfgd/4200000121.m3u8
-#EXTINF:-1 tvg-name="炫动卡通" group-title="少儿频道",炫动卡通
-http://63.141.230.178:82/gslb/zbdq5.m3u8?id=xdkthd
-#EXTINF:-1 tvg-name="优漫卡通" group-title="少儿频道",优漫卡通
-http://63.141.230.178:82/gslb/zbdq5.m3u8?id=ymkt
 #EXTINF:-1 tvg-name="睛彩青少" group-title="少儿频道",睛彩青少
 http://63.141.230.178:82/gslb/zbdq5.m3u8?id=jcqs
 #EXTINF:-1 tvg-name="浙江少儿" group-title="少儿频道",浙江少儿
