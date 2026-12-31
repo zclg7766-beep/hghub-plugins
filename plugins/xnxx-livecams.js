@@ -1,13 +1,13 @@
 export const meta = {
   id: 'xnxx-livecams',
   name: 'XNXX Live',
-  version: '1.0.1',
+  version: '1.0.2',
   protocol: 1,
   description: 'XNXX Live Cams：分类、搜索与 HLS 直播播放。',
   author: 'community',
   kind: 'source',
   mature: true,
-  linkDomains: ['xnxx-livecams.com'],
+  linkDomains: ['xnxx-livecams.com', 'chaturbate.com'],
   defaultHeaders: {
     Referer: 'https://www.xnxx-livecams.com/',
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
@@ -16,6 +16,8 @@ export const meta = {
 };
 
 const SITE = 'https://www.xnxx-livecams.com';
+// 同一套直播间的两个入口：xnxx-livecams 被 Cloudflare 拦（403/超时）时换 chaturbate
+const BASES = [SITE, 'https://chaturbate.com'];
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 const PAGE_SIZE = 60;
 
@@ -38,6 +40,8 @@ export default function (hg) {
       'User-Agent': UA,
       Referer: referer || SITE + '/female-cams/',
       'X-Requested-With': 'XMLHttpRequest',
+      Accept: 'application/json, text/plain, */*',
+      'Accept-Language': 'en-US,en;q=0.9',
     };
   }
 
@@ -45,25 +49,30 @@ export default function (hg) {
     throw new hg.PluginError(code, message, extra);
   }
 
-  async function fetchJson(url, ctx, referer) {
+  // 接口经常被 Cloudflare 偶发 403/挂住（实测同一接口时好时坏）：
+  // 每个入口重试 3 次，xnxx 不行再换 chaturbate 入口，拿到直连为止。
+  async function fetchJsonPath(path, ctx, refererPath) {
     let lastStatus = 0;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const res = await hg.http.fetch({
-          url,
-          headers: headers(referer),
-          responseType: 'text',
-          timeoutMs: 15000,
-          retry: 1,
-          maxBytes: 4 * 1024 * 1024,
-          signal: ctx && ctx.signal,
-        });
-        if (res.ok) return JSON.parse(res.data);
-        lastStatus = res.status;
-        // 偶发 403（指纹校验），重试一次
-        if (res.status !== 403) break;
-      } catch (e) {
-        if (attempt === 1) break;
+    for (let b = 0; b < BASES.length; b++) {
+      const base = BASES[b];
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const res = await hg.http.fetch({
+            url: base + path,
+            headers: headers(base + (refererPath || '/female-cams/')),
+            responseType: 'text',
+            timeoutMs: 9000,
+            retry: 0,
+            maxBytes: 4 * 1024 * 1024,
+            signal: ctx && ctx.signal,
+          });
+          if (res.ok) return JSON.parse(res.data);
+          lastStatus = res.status;
+          // 403/429/5xx 是偶发拦截，继续重试；其他状态换入口
+          if (res.status !== 403 && res.status !== 429 && res.status < 500) break;
+        } catch (e) {
+          // 网络不通/超时，重试
+        }
       }
     }
     fail('UPSTREAM_ERROR', lastStatus ? '接口暂时不可用（HTTP ' + lastStatus + '）' : '网络连接失败');
@@ -80,7 +89,7 @@ export default function (hg) {
 
   function usernameOf(id) {
     const s = String(id || '').trim();
-    const m = s.match(/xnxx-livecams\.com\/([^/?#]+)/i);
+    const m = s.match(/(?:xnxx-livecams|chaturbate)\.com\/([^/?#]+)/i);
     if (m) return decodeURIComponent(m[1]);
     return s.replace(/^\/|\/$/g, '');
   }
@@ -101,9 +110,9 @@ export default function (hg) {
 
   async function listRooms(query, page, ctx) {
     const offset = (page - 1) * PAGE_SIZE;
-    const url = SITE + '/api/ts/roomlist/room-list/?' + query +
+    const path = '/api/ts/roomlist/room-list/?' + query +
       '&limit=' + PAGE_SIZE + '&offset=' + offset;
-    const data = await fetchJson(url, ctx);
+    const data = await fetchJsonPath(path, ctx, '/female-cams/');
     const rooms = data && Array.isArray(data.rooms) ? data.rooms : [];
     const items = [];
     const seen = {};
@@ -117,17 +126,17 @@ export default function (hg) {
   }
 
   async function roomContext(username, ctx) {
-    return fetchJson(
-      SITE + '/api/chatvideocontext/' + encodeURIComponent(username) + '/',
+    return fetchJsonPath(
+      '/api/chatvideocontext/' + encodeURIComponent(username) + '/',
       ctx,
-      roomUrl(username)
+      '/' + encodeURIComponent(username) + '/'
     );
   }
 
   return {
     endpoints: {
       list() {
-        return [{ id: 'main', label: '主站', url: SITE }];
+        return [{ id: 'main', label: '主站', url: SITE }, { id: 'cb', label: '备用 chaturbate', url: 'https://chaturbate.com' }];
       },
     },
 
@@ -206,25 +215,29 @@ export default function (hg) {
         } catch (e) { /* 走备用接口 */ }
 
         if (!src) {
-          // 备用：edge HLS 接口（表单 POST）
-          try {
-            const res = await hg.http.fetch({
-              url: SITE + '/get_edge_hls_url_ajax/',
-              method: 'POST',
-              headers: Object.assign(headers(roomUrl(username)), {
-                'Content-Type': 'application/x-www-form-urlencoded',
-              }),
-              body: { form: { room_slug: username, bandwidth: 'high' } },
-              responseType: 'text',
-              timeoutMs: 15000,
-              retry: 0,
-              signal: ctx && ctx.signal,
-            });
-            if (res.ok) {
-              const data = JSON.parse(res.data);
-              if (data && data.success && data.url && /\.m3u8(\?|$)/i.test(String(data.url))) src = String(data.url);
+          // 备用：edge HLS 接口（表单 POST），两个入口各试 2 次
+          for (let b = 0; b < BASES.length && !src; b++) {
+            for (let attempt = 0; attempt < 2 && !src; attempt++) {
+              try {
+                const res = await hg.http.fetch({
+                  url: BASES[b] + '/get_edge_hls_url_ajax/',
+                  method: 'POST',
+                  headers: Object.assign(headers(BASES[b] + '/' + encodeURIComponent(username) + '/'), {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                  }),
+                  body: { form: { room_slug: username, bandwidth: 'high' } },
+                  responseType: 'text',
+                  timeoutMs: 9000,
+                  retry: 0,
+                  signal: ctx && ctx.signal,
+                });
+                if (res.ok) {
+                  const data = JSON.parse(res.data);
+                  if (data && data.success && data.url && /\.m3u8(\?|$)/i.test(String(data.url))) src = String(data.url);
+                }
+              } catch (e) { /* 继续试下一个入口 */ }
             }
-          } catch (e) { /* 忽略，下面统一报错 */ }
+          }
         }
 
         if (!src) {
@@ -238,7 +251,7 @@ export default function (hg) {
             url: src,
             kind: 'media',
             format: 'hls',
-            headers: { 'User-Agent': UA, Referer: SITE + '/' },
+            headers: { 'User-Agent': UA, Referer: roomUrl(username), Origin: SITE },
           }],
         };
       },

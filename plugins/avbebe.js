@@ -1,7 +1,7 @@
 export const meta = {
   id: 'avbebe',
   name: 'AVBebe',
-  version: '1.0.8',
+  version: '1.0.9',
   protocol: 1,
   description: 'AVBebe：分类、搜索、详情与 HLS 播放。',
   author: 'community',
@@ -16,7 +16,8 @@ export const meta = {
 };
 
 const SITE = 'https://avbebe.com';
-const ORIGINS = [SITE, 'https://avbebe.love', 'https://avbebe.org'];
+// avbebe.love 在用户手机上最快/最稳（映匣版实测），排第一；三域名并行竞速
+const ORIGINS = ['https://avbebe.love', SITE, 'https://avbebe.org'];
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
 // 分类写死在插件里（以 WordPress 分类接口为准，2026-12-10 核对过）：
@@ -64,31 +65,100 @@ export default function (hg) {
     throw new hg.PluginError(code, message, extra);
   }
 
-  // 按域名逐个试：主站不通就换分流站；连上但返回 HTTP 错误就不再换
+  // 三个域名并行竞速，谁先返回用谁（旧版逐个串行试，主站被墙/挂住时
+  // 每页先等满超时才切分流站，手机上就是打不开/很慢；映匣版竞速后能连上）。
+  // 页面缓存 60 秒：详情拉过一遍，点播解析不用再拉 150KB+ 页面。
+  const htmlCache = {};
   async function fetchHtml(url, ctx) {
     const m = String(url).match(/^https?:\/\/[^/]+(\/.*)$/);
     const path = m ? m[1] : '/';
-    let lastStatus = 0;
+    const hit = htmlCache[path];
+    if (hit && Date.now() - hit.at < 60000) return hit.html;
     const list = origins();
-    for (let i = 0; i < list.length; i++) {
+    let lastStatus = 0;
+    const attempts = list.map(base => (async () => {
       try {
         const res = await hg.http.fetch({
-          url: list[i] + path,
-          headers: headers(),
+          url: base + path,
+          headers: { 'User-Agent': UA, Referer: base + '/' },
           responseType: 'text',
-          timeoutMs: 15000,
-          retry: 1,
+          timeoutMs: 12000,
+          retry: 0,
           maxBytes: 8 * 1024 * 1024,
           signal: ctx && ctx.signal,
         });
-        if (res.ok) return res.data;
-        lastStatus = res.status;
-        break;
-      } catch (e) {
-        // 网络不通，换下一个域名试试
+        if (res.ok && res.data && res.data.length > 500) return res.data;
+        if (res.status) lastStatus = res.status;
+      } catch (e) { /* 这个域名不通，等其他域名 */ }
+      return null;
+    })());
+    const html = await new Promise(resolve => {
+      let left = attempts.length;
+      for (let i = 0; i < attempts.length; i++) {
+        attempts[i].then(r => {
+          if (r) resolve(r);
+          else if (--left === 0) resolve(null);
+        });
       }
+    });
+    if (html) {
+      htmlCache[path] = { at: Date.now(), html };
+      return html;
     }
     fail('UPSTREAM_ERROR', lastStatus ? '页面暂时不可用（HTTP ' + lastStatus + '）' : '网络连接失败');
+  }
+
+  // 华语成人AI剧等帖子：详情页没有 flowplayer/m3u8，只有 iframe 嵌入页
+  // play.52cute.com/e/<code>，集数在嵌入页 data-series 里，每集直连 m3u8
+  // 在各自嵌入页 <source> 里（带时效 token，播放时现取）。
+  function embedCodes(html) {
+    const codes = [];
+    const re = /play\.52cute\.com\/e\/([A-Za-z0-9]+)/g;
+    let m;
+    while ((m = re.exec(html || ''))) {
+      if (codes.indexOf(m[1]) < 0) codes.push(m[1]);
+    }
+    return codes;
+  }
+
+  async function fetchEmbed(code, ctx) {
+    try {
+      const res = await hg.http.fetch({
+        url: 'https://play.52cute.com/e/' + code,
+        headers: { 'User-Agent': UA, Referer: SITE + '/' },
+        responseType: 'text',
+        timeoutMs: 12000,
+        retry: 1,
+        maxBytes: 2 * 1024 * 1024,
+        signal: ctx && ctx.signal,
+      });
+      if (res.ok) return res.data;
+    } catch (e) { /* 下面统一处理 */ }
+    return '';
+  }
+
+  function seriesEpisodes(embedHtml) {
+    const m = /data-series\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(embedHtml || '');
+    if (!m) return [];
+    try {
+      const text = (m[1] != null ? m[1] : m[2])
+        .replace(/&quot;|&#0?34;/g, '"').replace(/&#0?39;|&apos;/g, "'")
+        .replace(/&#(\d+);/g, (mm, n) => { try { return String.fromCodePoint(Number(n)); } catch (e) { return mm; } })
+        .replace(/&amp;/g, '&');
+      const obj = JSON.parse(text);
+      if (obj && Array.isArray(obj.episodes)) {
+        return obj.episodes.filter(e => e && e.id)
+          .map(e => ({ id: String(e.id), number: Number(e.number) || 0 }));
+      }
+    } catch (e) { /* 解析不了就当单集 */ }
+    return [];
+  }
+
+  function embedSrc(embedHtml) {
+    const m = /<source\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(embedHtml || '')
+      || String(embedHtml || '').match(/(https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*)/);
+    if (!m) return '';
+    return (m[1] != null ? m[1] : m[2]).replace(/&amp;/g, '&').replace(/\\\//g, '/');
   }
 
   function absUrl(href) {
@@ -204,6 +274,21 @@ export default function (hg) {
         cover = pickImgSrc(imgs[j]);
         if (!title) title = cleanText(imgs[j].attr('alt'));
       }
+      if (!cover) {
+        // 首页轮播卡封面不在 <img> 里，在 div 的 data-bg / background-image 里
+        cover = el.attr('data-bg') || '';
+        if (!cover) {
+          const divs = el.select('div');
+          for (let j = 0; j < divs.length && !cover; j++) {
+            cover = divs[j].attr('data-bg') || '';
+            if (!cover) {
+              const bg = /background-image\s*:\s*url\(["']?([^"')]+)["']?\)/i.exec(divs[j].attr('style') || '');
+              if (bg) cover = bg[1];
+            }
+          }
+        }
+        if (cover && cover.indexOf('data:image') === 0) cover = '';
+      }
       if (!title) continue;
       const item = { id, title, type: 'anime' };
       if (cover) item.cover = absUrl(cover);
@@ -237,11 +322,15 @@ export default function (hg) {
       if (obj && Array.isArray(obj.sources) && obj.sources.length) {
         const m3u8 = obj.sources.find(x => x && x.src && /\.m3u8(\?|$)/i.test(String(x.src)));
         if (m3u8) return String(m3u8.src);
+        const mp4 = obj.sources.find(x => x && x.src && /\.(mp4|m4v|webm)(\?|$)/i.test(String(x.src)));
+        if (mp4) return String(mp4.src);
       }
     } catch (e) { /* 不是纯 JSON，继续用正则找 */ }
     let m = t.match(/"src"\s*:\s*"(https?:[^"]+?\.m3u8[^"]*)"/);
     if (m) return m[1];
     m = t.match(/(https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*)/);
+    if (m) return m[1];
+    m = t.match(/(https?:\/\/[^\s"'<>\\]+\.(?:mp4|m4v|webm)[^\s"'<>\\]*)/);
     if (m) return m[1];
     return '';
   }
@@ -272,8 +361,8 @@ export default function (hg) {
     endpoints: {
       list() {
         return [
-          { id: 'main', label: '主站', url: 'https://avbebe.com' },
-          { id: 'love', label: '分流 avbebe.love', url: 'https://avbebe.love' },
+          { id: 'love', label: '主线 avbebe.love', url: 'https://avbebe.love' },
+          { id: 'main', label: '主站 avbebe.com', url: 'https://avbebe.com' },
           { id: 'org', label: '分流 avbebe.org', url: 'https://avbebe.org' },
         ];
       },
@@ -341,7 +430,8 @@ export default function (hg) {
         }
 
         const episodes = [];
-        if (players.length) {
+        const hasSrc = players.length && extractSrc(players[0].attr('data-item') || '');
+        if (hasSrc) {
           for (let i = 0; i < players.length; i++) {
             episodes.push({
               id: pageUrl + '#fp' + i,
@@ -351,7 +441,26 @@ export default function (hg) {
             });
           }
         } else {
-          episodes.push({ id: pageUrl + '#fp0', index: 1, episodeNumber: 1, label: '播放' });
+          // 没有直连源：华语成人AI剧走 iframe 嵌入页，拉集数列表
+          const codes = embedCodes(html);
+          const seen = {};
+          for (let c = 0; c < codes.length; c++) {
+            const list = seriesEpisodes(await fetchEmbed(codes[c], ctx));
+            const items = list.length ? list : [{ id: codes[c], number: 0 }];
+            for (let i = 0; i < items.length; i++) {
+              if (seen[items[i].id]) continue;
+              seen[items[i].id] = true;
+              episodes.push({
+                id: pageUrl + '#e:' + items[i].id,
+                index: episodes.length + 1,
+                episodeNumber: items[i].number || episodes.length + 1,
+                label: items[i].number ? '第' + items[i].number + '集' : '播放',
+              });
+            }
+          }
+          if (!episodes.length) {
+            episodes.push({ id: pageUrl + '#fp0', index: 1, episodeNumber: 1, label: '播放' });
+          }
         }
 
         const detail = {
@@ -367,6 +476,26 @@ export default function (hg) {
       async resolvePlayback(params, ctx) {
         const episodeId = params && params.episodeId;
         if (!episodeId) fail('INVALID_ARGUMENT', '缺少分集 ID');
+        // AI剧嵌入页集数：现拉该集嵌入页取直连 m3u8（带时效 token）
+        const em = String(episodeId).match(/#e:([A-Za-z0-9]+)$/);
+        if (em) {
+          const src = embedSrc(await fetchEmbed(em[1], ctx));
+          if (!src || !/\.m3u8(\?|$)/i.test(src)) {
+            fail('UPSTREAM_CHANGED', '未解析到播放地址（该集可能已失效）');
+          }
+          return {
+            streams: [{
+              url: src,
+              kind: 'media',
+              format: 'hls',
+              headers: {
+                'User-Agent': UA,
+                Referer: 'https://play.52cute.com/e/' + em[1],
+                Origin: 'https://play.52cute.com',
+              },
+            }],
+          };
+        }
         const m = String(episodeId).match(/#fp(\d+)$/);
         const idx = m ? parseInt(m[1], 10) : 0;
         const pageUrl = absUrl(String(episodeId).replace(/#fp\d+$/, '')).split('?')[0].split('#')[0];
@@ -379,12 +508,31 @@ export default function (hg) {
           src = extractSrc(el.attr('data-item') || '');
         }
         if (!src) src = extractSrc(html);
+        if (!src) {
+          // 旧缓存详情的 #fp0：AI剧帖子转嵌入页取第一集
+          const codes = embedCodes(html);
+          if (codes.length) src = embedSrc(await fetchEmbed(codes[0], ctx));
+          if (src) {
+            return {
+              streams: [{
+                url: src,
+                kind: 'media',
+                format: 'hls',
+                headers: {
+                  'User-Agent': UA,
+                  Referer: 'https://play.52cute.com/e/' + codes[0],
+                  Origin: 'https://play.52cute.com',
+                },
+              }],
+            };
+          }
+        }
         if (!src) fail('UPSTREAM_CHANGED', '未解析到播放地址（该帖子可能没有可播视频）');
         return {
           streams: [{
             url: src,
             kind: 'media',
-            format: 'hls',
+            format: /\.m3u8(\?|$)/i.test(src) ? 'hls' : 'progressive',
             headers: playbackHeaders(),
           }],
         };
