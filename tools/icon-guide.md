@@ -9,18 +9,19 @@
 - 签名时关「替换图标」和克隆改包名。
 - 旧版先留着，真机确认新版没问题再删。
 
-## 两条路线
-1. 透明底符号（pngkeep）：plist 只写 CFBundleIconFiles、不写 CFBundleIconName，Assets.car 原样保留，系统自动生成深色/着色。适合彩色符号图标。
-2. 原图整图（catalog）：浅色白底原图、深色 #1C1C1E 底、着色灰阶，替换 Assets.car 里 light/dark/tinted rendition，保留 CFBundleIconName。适合大厂原图标那种整图。深色 rendition 的 MLEC flag 要用 3（不透明），纯黑底太黑、深灰 #1C1C1E 跟其它图标一致。纯黑符号在深色/着色会消失，要反色（白云黑箭头那种）。
+## 路线（2026-12-31 定版）
+一律 catalog 不透明整图：浅色白底、深色 #1C1C1E、着色黑底灰阶，替换 Assets.car 里全部主图标 MLEC rendition（含带尺寸后缀的 dark/tinted，只认带像素的块、同名引用块不动），回退 PNG 也写不透明浅色版（原包 PNG 常是 CgBI 读不了，按文件名推尺寸），保留 CFBundleIconName，删备用图标。深/浅/着色 rendition 的 MLEC flag 一律 3（不透明），不要照抄原包透明符号的 flag 1。纯黑底太黑、深灰 #1C1C1E 跟其它图标一致；纯黑符号在深色/着色会消失，要反色（白云黑箭头那种）。
+- catalog 只有浅色 rendition 时（如 One 2.2.0 light×2、无 dark/tinted）：只替换不透明浅色整图，深/着色由系统从浅色整图生成，预览的深/着色是目标效果，必须真机确认。
+- 透明底符号（pngkeep）已弃用：plist 只写 CFBundleIconFiles、不写 CFBundleIconName、放透明底符号 PNG，普通（浅色）模式必被系统垫成黑底。仅 catalog 无浅色 rendition 时兜底，用前先接受浅色黑底。
 
 ## 坑
-- pngkeep 不是万能（2026-12-31 映匣 1.8.71 实测）：原包主图标本身是深色底（catalog 浅色 rendition 角落 #201E1E），且 catalog 带 AppIcon-Dark-<尺寸>/AppIcon-Tinted-<尺寸> 小尺寸 rendition 时，透明底符号 PNG 在普通（浅色）模式下被系统垫成黑底，预览白底不算数。这种包改走 catalog 不透明整图：浅色白底、深色 #1C1C1E、着色黑底灰阶，替换全部主图标 MLEC rendition（含带尺寸后缀的 dark/tinted，只认带像素的块、同名引用块不用动），回退 PNG 也写不透明浅色版（原包 PNG 常是 CgBI 格式读不了，按文件名推尺寸），保留 CFBundleIconName，删备用图标。深色 rendition 的 MLEC flag 用 3（不透明），不要照抄原包透明符号的 flag 1。
+- 透明底符号浅色必黑（2026-12-31 两次实测）：映匣 1.8.71 原包主图标是深色底、catalog 带 AppIcon-Dark-<尺寸>/AppIcon-Tinted-<尺寸> 小尺寸 rendition，透明底符号浅色垫黑底；One 2.2.0 catalog 只有 light×2、无 dark/tinted，透明底符号照样浅色黑底（同屏映匣 catalog 白底版正常）。结论：不是某个包的特例，是 pngkeep 路线本身的问题，以后一律 catalog 不透明整图，工具默认路线已改 catalog，pngkeep 会明确警告。
 - catalog 路线着色曾不变色，预览对不等于装上对，必须真机看浅/深/着色三版。
 - 工具 scale 会把符号填满，烘焙好的留白会被吃掉，注意缩放比例。
 - 源图白框残留会在图标里留一圈细线，要去白边腐蚀边缘。
 - Bundle ID 末尾加个点会导致内容打不开；加数字共存也可能让功能变差，先测核心功能。
 
-工具：tools/ipa_icon.py（pngkeep 默认路线）
+工具：tools/ipa_icon.py（默认 catalog 不透明整图；pngkeep 透明底浅色必黑，仅兜底并警告）
 
 ## 制图识别优化（2026-12-31 实测）
 从一张图自动抠主体、生成浅/深/着色三版时踩过的坑：

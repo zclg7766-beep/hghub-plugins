@@ -2,50 +2,55 @@
 """万能换图标: IPA + 一张图片 -> 三版图标 (浅/深/着色) 换好输出 IPA.
 
 用法:
-  ipa_icon.py 输入.ipa 图片.png [-o 输出.ipa] [--mode auto|catalog|png]
-              [--scale 0.92] [--remove-bg auto|always|never]
+  ipa_icon.py 输入.ipa 图片.png [-o 输出.ipa] [--mode auto|catalog|png|pngkeep]
+              [--scale 0.667] [--remove-bg auto|always|never]
               [--light-bg auto|#FFFFFF] [--dark-bg #1C1C1E]
-              [--preview 预览.png] [--inspect] [--no-bump]
+              [--preview 预览.png] [--inspect] [--no-bump] [--build 32]
+              [--remove-alternate]
 
-标准 (chunlei 2026-12-27, 2026-12-29 映匣 1.8.69 实测修正):
-  图标用透明底符号 PNG, 系统自动生成浅/深/着色三版.
+标准 (2026-12-31 映匣 1.8.71 + One 2.2.0 两次实测修正):
+  图标一律 catalog 不透明整图: 浅色白底 / 深色 #1C1C1E /
+  着色黑底灰阶, 替换 Assets.car 主图标 rendition.
+  透明底符号 PNG 在普通 (浅色) 模式会被系统垫成黑底, 不要再用.
+  留白 2.5mm 约等于符号宽占图标 0.667 (--scale 0.667).
   每个 app 更新保留旧图标: 把旧图标图片放进来即可.
 
-总结教训 (2026-12-29 映匣 1.8.69, 折腾多版后实测):
-  1. catalog 路线原地替换三版 rendition 不可靠: 深色能生效,
-     着色版系统不认、不变色 (透明底亮灰/不透明黑底都试过);
-     删掉备用图标后深/着色都不变. 不要再走这条路换主图标.
-  2. 正确做法 = pngkeep 路线: 从原包改, 不叠加改过的包;
-     plist 只写 CFBundleIconFiles, 不写 CFBundleIconName;
-     放透明底符号 PNG (120/180/152/167), 系统自动生成三版;
-     Assets.car 原样保留 (里面有界面资源, 删了应用会缺图);
-     删 CFBundleAlternateIcons 自带备用图标 (只有浅色版,
-     选中后着色不变色还会盖掉主图标).
-  3. Antunes 就是透明底 PNG 路线, 深/着色一直正常, 可作参照.
-  4. 应用内的图标选择/商店等入口写死在程序里, 改文件删不掉.
-  5. 预览图第三张垫的蓝色只是示意, 不是实际着色效果.
-  6. pngkeep 不是万能 (2026-12-31 映匣 1.8.71 实测): 原包主图标
-     本身是深色底 (catalog 浅色 rendition 角落 #201E1E), 且
-     catalog 带 AppIcon-Dark-<尺寸>/AppIcon-Tinted-<尺寸> 小尺寸
-     rendition 时, 透明底符号 PNG 在普通 (浅色) 模式下被系统
-     垫成黑底, 预览的白底不算数. 这种包改走 catalog 不透明
-     整图路线: 浅色白底/深色 #1C1C1E/着色黑底灰阶, 替换全部
-     主图标 MLEC rendition (含带尺寸后缀的 dark/tinted),
-     回退 PNG 也写不透明浅色版, 保留 CFBundleIconName,
-     删备用图标. inspect 会提示这种包.
-  7. catalog 深色 rendition 的 MLEC flag 用 3 (不透明), 不要用
+总结教训:
+  1. 透明底符号浅色必黑 (2026-12-31 两次实测): 映匣 1.8.71
+     catalog 带 dark/tinted 小尺寸 rendition, 黑了; One 2.2.0
+     catalog 只有 lightx2、无 dark/tinted, 照样黑. 所以不是
+     某个包的特例, 是 pngkeep 路线本身的问题: plist 只写
+     CFBundleIconFiles、不写 CFBundleIconName、放透明底符号,
+     浅色模式系统就垫黑底, 预览垫白底不算数.
+  2. 正确做法 = catalog 不透明整图: 从原包改, 不叠加改过的包;
+     浅色白底 / 深色 #1C1C1E / 着色黑底灰阶, 替换 Assets.car
+     全部主图标 MLEC rendition (含带尺寸后缀的 dark/tinted,
+     只认带像素的块, 同名引用块不动), 回退 PNG 也写不透明
+     浅色版 (原包 PNG 常是 CgBI 读不了, 按文件名推尺寸),
+     保留 CFBundleIconName, 删 CFBundleAlternateIcons
+     自带备用图标 (只有浅色版, 选中后着色不变色还会盖掉主图标).
+     catalog 只有浅色 rendition 时只替换浅色整图, 深/着色由
+     系统从不透明浅色整图生成, 预览深/着色是目标效果, 须真机确认.
+  3. catalog 深色 rendition 的 MLEC flag 用 3 (不透明), 不要照抄
      原包透明符号的 flag 1, 否则深色底可能被系统重新垫色;
-     浅色/着色同样 flag 3 (Cloudn/映匣 1.8.70 做法).
+     浅色/着色同样 flag 3 (Cloudn / 映匣 1.8.70 做法).
+  4. Antunes 旧包是透明底 PNG 路线且当时正常, 只能作历史参照,
+     不能再当默认做法; 新包一律 catalog 不透明整图.
+  5. 应用内的图标选择/商店等入口写死在程序里, 改文件删不掉.
+  6. 预览图第三张垫的蓝色只是示意, 不是实际着色效果.
 
 路线:
-  pngkeep  推荐. 透明底 PNG 符号 + 保留 Assets.car 界面资源 +
-           删备用图标, 系统自动生成三版 (2026-12-29 实测有效).
-  png      同上但删 Assets.car, 界面资源会丢失, 一般不要用.
-  catalog  原地替换 rendition, 着色不变色, 已弃用 (仅 --inspect 参考).
-  auto     默认 pngkeep.
+  catalog  推荐/默认. 不透明整图替换 Assets.car 主图标 rendition
+           + 回退 PNG 不透明浅色版 + 保留 CFBundleIconName
+           + 删备用图标.
+  pngkeep  不推荐. 透明底 PNG 符号浅色模式必垫黑底 (两次实测),
+           仅 catalog 无浅色 rendition 时兜底, 用前先接受黑底.
+  png      同 pngkeep 且删 Assets.car, 界面资源会丢失, 不要用.
+  auto     默认 catalog; catalog 无浅色 rendition 时才退 pngkeep
+           并明确警告浅色黑底.
 
 依赖: Pillow, numpy, lzfse (catalog 路线). lzfse 缺失时自动借用
-~/workspace/*/venv 里已有的 lzfse.
+工具同目录 lzfse.py 或 ~/workspace/*/venv 里已有的 lzfse.
 """
 import argparse, glob, io, os, plistlib, re, struct, sys, zipfile
 
@@ -343,7 +348,8 @@ def main():
     ap = argparse.ArgumentParser(description="IPA + 图片 -> 换好三版图标的 IPA")
     ap.add_argument("ipa"); ap.add_argument("image", nargs="?")
     ap.add_argument("-o", "--out")
-    ap.add_argument("--mode", choices=["auto", "catalog", "png", "pngkeep"], default="auto")
+    ap.add_argument("--mode", choices=["auto", "catalog", "png", "pngkeep"], default="auto",
+                    help="默认 auto=catalog 不透明整图; pngkeep 透明底浅色必黑, 仅兜底")
     ap.add_argument("--scale", type=float, default=0.92, help="符号占图标比例")
     ap.add_argument("--remove-bg", choices=["auto", "always", "never"], default="auto")
     ap.add_argument("--light-bg", default="auto")
@@ -351,6 +357,7 @@ def main():
     ap.add_argument("--preview", help="预览图路径 (默认与输出同名 .preview.png)")
     ap.add_argument("--inspect", action="store_true", help="只检查包, 不改")
     ap.add_argument("--no-bump", action="store_true")
+    ap.add_argument("--build", help="直接指定 CFBundleVersion (避开旧包图标缓存时跳号)")
     ap.add_argument("--remove-alternate", action="store_true",
                     help="删掉全部备用图标 (CFBundleAlternateIcons), 只留主图标; "
                          "备用图标无着色版, 选中后着色模式会变白")
@@ -384,20 +391,22 @@ def main():
     catalog_ok = has_car and bool(found["light"])
     mode = args.mode
     if mode == "auto":
-        mode = "pngkeep"  # 2026-12-29 实测: catalog 着色不变色
+        # 2026-12-31 映匣 1.8.71 + One 2.2.0 两次实测:
+        # 透明底符号浅色必垫黑底, 默认 catalog 不透明整图.
+        mode = "catalog" if catalog_ok else "pngkeep"
     print(f"路线: {mode}" + ("" if catalog_ok or mode == "png"
           else " (catalog 无浅色 rendition, 强制 catalog 会失败)"))
-    if mode in ("png", "pngkeep") and (found["dark"] or found["tinted"]):
-        print("警告: catalog 带 dark/tinted rendition, 透明底符号在浅色"
-              "模式可能被系统垫黑底 (2026-12-31 映匣 1.8.71 实测); "
-              "这种包优先 --mode catalog 不透明整图.")
+    if mode in ("png", "pngkeep"):
+        print("警告: 透明底符号在普通 (浅色) 模式会被系统垫成黑底 "
+              "(2026-12-31 映匣 1.8.71 + One 2.2.0 两次实测), "
+              "预览白底不算数; 能走 catalog 不透明整图就不要用这条.")
     if args.inspect:
         return
     if not args.image:
         sys.exit("缺图片参数")
     if mode == "catalog" and not catalog_ok:
-        sys.exit("catalog 无浅色 rendition, 原地替换不了. 用 --mode pngkeep "
-                 "(透明底 PNG, 系统自动生成三版).")
+        sys.exit("catalog 无浅色 rendition, 原地替换不了. 只能 --mode pngkeep "
+                 "兜底, 但透明底符号浅色模式会被垫黑底.")
     if mode == "png" and has_car:
         print(f"警告: 将删除 Assets.car ({len(zin.read(car_name))//1024}KB, "
               f"含 {other} 个非主图标 ISTC): 备用图标失效, 界面资源可能丢失.")
@@ -419,7 +428,11 @@ def main():
                      "或用 --mode png")
         new_car, replaced = patch_car(zin.read(car_name), variants, lzfse)
         print(f"catalog 已替换: {replaced}")
-        if len(found["light"]) > max(len(found["dark"]), len(found["tinted"])) * 2:
+        if not found["dark"] or not found["tinted"]:
+            print("注意: catalog 无 dark/tinted rendition, 只替换了不透明"
+                  "浅色整图; 深/着色由系统从浅色整图生成, 预览深/着色"
+                  "是目标效果, 必须真机确认.")
+        if (found["dark"] or found["tinted"]) and len(found["light"]) > max(len(found["dark"]), len(found["tinted"])) * 2:
             print("注意: 浅色 rendition 远多于深/着色 (含备用图标同名), "
                   "已全部替换成新图标, 备用图标将与主图标相同.")
 
@@ -428,7 +441,10 @@ def main():
             if isinstance(plist.get(k), dict):
                 plist[k].pop("CFBundleAlternateIcons", None)
         print("已删掉全部备用图标, 只留主图标.")
-    if not args.no_bump:
+    if args.build:
+        print(f"build: {plist.get('CFBundleVersion')} -> {args.build} (指定)")
+        plist["CFBundleVersion"] = args.build
+    elif not args.no_bump:
         print(f"build: {plist.get('CFBundleVersion')} -> {bump_build(plist)}")
 
     # PNG 路线: 透明底符号 PNG + plist 只写 IconFiles (不写 IconName)
