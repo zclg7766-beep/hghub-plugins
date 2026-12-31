@@ -29,8 +29,18 @@
      浅色版 (原包 PNG 常是 CgBI 读不了, 按文件名推尺寸),
      保留 CFBundleIconName, 删 CFBundleAlternateIcons
      自带备用图标 (只有浅色版, 选中后着色不变色还会盖掉主图标).
-     catalog 只有浅色 rendition 时只替换浅色整图, 深/着色由
-     系统从不透明浅色整图生成, 预览深/着色是目标效果, 须真机确认.
+     catalog 只有浅色 rendition 时 (如 One 2.2.0 lightx2) 只替换
+     浅色整图, 真机深色/着色不变 (2026-12-31 实测, 系统不会从
+     不透明浅色整图生成深/着色). 工具会自动新增 dark/tinted
+     rendition: 克隆浅色 1024 ISTC 块改名 AppIcon-Dark.png /
+     AppIcon-Tinted.png 并换 MLEC 像素, rendition key 首个 u16
+     是外观 (0=Any/浅, 1=Dark, 10=Tintable, 对照 Antunes/
+     Cloudn/GlassForSlabs 原包), 新 key+ISTC 块填进 BOM 空槽,
+     RENDITIONS 单叶节点按 key 元组排序插入条目, APPEARANCEKEYS
+     补 UIAppearanceDark=1 / ISAppearanceTintable=10 (按名字排序),
+     更新 BOM 头 nb. 仅支持 RENDITIONS/APPEARANCEKEYS 都是单叶
+     B 树的小 catalog; 多层树 (映匣/Cloudn 那种) 不自动新增,
+     会明确警告. 新增做法待真机确认三版都变色后才算验证.
   3. catalog 深色 rendition 的 MLEC flag 用 3 (不透明), 不要照抄
      原包透明符号的 flag 1, 否则深色底可能被系统重新垫色;
      浅色/着色同样 flag 3 (Cloudn / 映匣 1.8.70 做法).
@@ -284,6 +294,8 @@ def mlec(im, appearance, lzfse):
 def patch_car(car, variants, lzfse):
     found, _ = classify_car(car)
     head, blocks = car_blocks(car)
+    _CAR_VARS.clear(); _CAR_VARS.update(bom_vars(car))
+    _HEAD_OVERRIDE[0] = None
     bodies = {}
     replaced = {}
     for app, idxs in found.items():
@@ -310,7 +322,174 @@ def patch_car(car, variants, lzfse):
             hdr[180:184] = struct.pack("<I", len(body))
             blocks[i] = bytearray(bytes(hdr) + body)
             replaced[app] = replaced.get(app, 0) + 1
-    return car_rebuild(head, blocks, car), replaced
+    added, why = add_missing_appearances(head, blocks, variants, lzfse)
+    if why:
+        print(f"注意: 未能新增 dark/tinted rendition: {why}")
+    if _HEAD_OVERRIDE[0] is not None:
+        head = _HEAD_OVERRIDE[0]
+    return car_rebuild(head, blocks, car), replaced, added
+
+
+# 外观: rendition key 首个 u16 (对照 Antunes/Cloudn/GlassForSlabs 原包)
+APPEARANCES = {"dark": (1, b"UIAppearanceDark", b"AppIcon-Dark.png"),
+               "tinted": (10, b"ISAppearanceTintable", b"AppIcon-Tinted.png")}
+
+
+def bom_vars(car):
+    _, _, _, _, _, voff, _ = struct.unpack(">8s6I", car[:32])
+    out, p = {}, voff + 4
+    for _ in range(struct.unpack(">I", car[voff:voff + 4])[0]):
+        idx, ln = struct.unpack(">I", car[p:p + 4])[0], car[p + 4]
+        out[car[p + 5:p + 5 + ln].decode()] = idx
+        p += 5 + ln
+    return out
+
+
+def tree_leaf(blocks, tree_idx):
+    """单叶 B 树返回 (leaf_idx, [(value_idx, key_idx)...]); 多层返回 None.
+    叶节点: u16 BE isLeaf=1, u16 BE count, u32 fwd, u32 bwd,
+    之后 count 个 (value, key) u32 BE 对, 其余是填充."""
+    tree = blocks[tree_idx]
+    if tree[:4] != b"tree" or len(tree) < 12:
+        return None
+    child = struct.unpack(">I", tree[8:12])[0]
+    if child >= len(blocks):
+        return None
+    node = blocks[child]
+    if len(node) < 12:
+        return None
+    is_leaf, count = struct.unpack(">2H", node[:4])
+    if is_leaf != 1 or 12 + count * 8 > len(node):
+        return None
+    entries = [struct.unpack(">2I", node[12 + i * 8:20 + i * 8])
+               for i in range(count)]
+    return child, entries
+
+
+def leaf_write(blocks, leaf_idx, entries):
+    node = bytearray(blocks[leaf_idx])
+    if 12 + len(entries) * 8 > len(node):
+        return False
+    node[2:4] = struct.pack(">H", len(entries))
+    for i, (v, k) in enumerate(entries):
+        node[12 + i * 8:20 + i * 8] = struct.pack(">2I", v, k)
+    blocks[leaf_idx] = node
+    return True
+
+
+def add_missing_appearances(head, blocks, variants, lzfse):
+    """catalog 缺 dark/tinted 时新增 rendition (见文件头教训 2).
+    返回 ({appearance: 新增数}, 失败原因或 ''). 已齐全时 ({}, '')."""
+    # 先按名字看缺什么; 齐全就不用动结构
+    names = set()
+    for blk in blocks:
+        if len(blk) > 292 and blk[:4] == b"ISTC" and blk[288:292] == b"MLEC":
+            name = bytes(blk[40:168]).split(b"\0")[0].decode(errors="replace")
+            for app, rx in EXACT.items():
+                if rx.match(name):
+                    names.add(app)
+    missing = [a for a in APPEARANCES if a not in names]
+    if not missing:
+        return {}, ""
+    # 需要原 car 的 vars 才能定位树; head 里没有, 由 patch_car 传入的
+    # blocks 顺序推断不可靠, 所以 vars 索引存在模块级缓存里 (见下).
+    vs = _CAR_VARS
+    if not vs or "RENDITIONS" not in vs or "APPEARANCEKEYS" not in vs:
+        return {}, "找不到 RENDITIONS/APPEARANCEKEYS 树"
+    rend = tree_leaf(blocks, vs["RENDITIONS"])
+    appear = tree_leaf(blocks, vs["APPEARANCEKEYS"])
+    if not rend or not appear:
+        return {}, "RENDITIONS/APPEARANCEKEYS 不是单叶 B 树 (大 catalog), 不自动新增"
+    rend_leaf, rend_entries = rend
+    app_leaf, app_entries = appear
+
+    def key_tuple(kidx):
+        blk = blocks[kidx]
+        return struct.unpack("<%dH" % (len(blk) // 2), blk[:len(blk) // 2 * 2])
+
+    # 浅色 1024 模板: key 外观=0, ISTC 名匹配 light, 带 MLEC
+    templates = []
+    for vidx, kidx in rend_entries:
+        blk = blocks[vidx]
+        if len(blk) <= 292 or blk[:4] != b"ISTC" or blk[288:292] != b"MLEC":
+            continue
+        name = bytes(blk[40:168]).split(b"\0")[0].decode(errors="replace")
+        if not EXACT["light"].match(name):
+            continue
+        kt = key_tuple(kidx)
+        if kt and kt[0] == 0:
+            templates.append((kt, vidx))
+    if not templates:
+        return {}, "RENDITIONS 里找不到外观=0 的浅色主图标 rendition 作模板"
+    keylen = len(blocks[rend_entries[0][1]]) if rend_entries else 0
+    if any(len(blocks[k]) != keylen for _, k in rend_entries):
+        return {}, "rendition key 长度不一致, 不敢新增"
+
+    def alloc(data):
+        for i in range(1, len(blocks)):
+            if not blocks[i]:
+                blocks[i] = bytearray(data)
+                return i
+        blocks.append(bytearray(data))
+        return len(blocks) - 1
+
+    added = {}
+    new_entries = list(rend_entries)
+    for app in missing:
+        code, _, fname = APPEARANCES[app]
+        for kt, vidx in templates:
+            blk = blocks[vidx]
+            w, h = struct.unpack("<2I", blk[12:20])
+            im = variants[app]
+            if im.size != (w, h):
+                im = im.resize((w, h), Image.LANCZOS)
+            body = mlec(im, app, lzfse)
+            hdr = bytearray(blk[:288])
+            hdr[40:168] = fname + b"\0" * (128 - len(fname))
+            if app == "tinted":
+                hdr[24:28] = b" 8AG"
+                hdr[28:32] = struct.pack("<I", 2)
+                if struct.unpack("<2I", hdr[276:284]) == (1007, 4):
+                    hdr[284:288] = struct.pack("<I", w * 2)
+            else:
+                hdr[24:28] = b"BGRA"
+                hdr[28:32] = struct.pack("<I", 4)
+                if struct.unpack("<2I", hdr[276:284]) == (1007, 4):
+                    hdr[284:288] = struct.pack("<I", w * 4)
+            hdr[180:184] = struct.pack("<I", len(body))
+            new_key = (code,) + kt[1:]
+            kidx = alloc(struct.pack("<%dH" % len(new_key), *new_key))
+            nidx = alloc(bytes(hdr) + body)
+            new_entries.append((nidx, kidx))
+            added[app] = added.get(app, 0) + 1
+    # B 树条目按 key 元组升序 (原包即如此), 插入后整体重排
+    new_entries.sort(key=lambda e: key_tuple(e[1]))
+    if not leaf_write(blocks, rend_leaf, new_entries):
+        return {}, "RENDITIONS 叶节点容量不足"
+
+    # APPEARANCEKEYS 补外观名 -> 代码, 按名字字节序
+    have = {bytes(blocks[k]) for _, k in app_entries}
+    new_app = list(app_entries)
+    for app in missing:
+        code, aname, _ = APPEARANCES[app]
+        if aname in have:
+            continue
+        kidx = alloc(aname)
+        vidx = alloc(struct.pack("<H", code))
+        new_app.append((vidx, kidx))
+    new_app.sort(key=lambda e: bytes(blocks[e[1]]))
+    if not leaf_write(blocks, app_leaf, new_app):
+        return {}, "APPEARANCEKEYS 叶节点容量不足"
+
+    # BOM 头 nb = 最大已用块索引 (原包 nb 即如此)
+    head = list(head)
+    head[2] = max(i for i, b in enumerate(blocks) if b)
+    _HEAD_OVERRIDE[0] = tuple(head)
+    return added, ""
+
+
+_CAR_VARS = {}
+_HEAD_OVERRIDE = [None]
 
 
 # ---------- IPA ----------
@@ -426,12 +605,12 @@ def main():
         if lzfse is None:
             sys.exit("缺 lzfse (catalog 路线需要): pip install pylzfse, "
                      "或用 --mode png")
-        new_car, replaced = patch_car(zin.read(car_name), variants, lzfse)
-        print(f"catalog 已替换: {replaced}")
-        if not found["dark"] or not found["tinted"]:
-            print("注意: catalog 无 dark/tinted rendition, 只替换了不透明"
-                  "浅色整图; 深/着色由系统从浅色整图生成, 预览深/着色"
-                  "是目标效果, 必须真机确认.")
+        new_car, replaced, added = patch_car(zin.read(car_name), variants, lzfse)
+        print(f"catalog 已替换: {replaced}" +
+              (f"  新增 rendition: {added} (待真机确认三版变色)" if added else ""))
+        if (not found["dark"] or not found["tinted"]) and not added:
+            print("注意: catalog 无 dark/tinted rendition 且未能新增, "
+                  "深/着色真机不会变色 (系统不会从浅色整图生成).")
         if (found["dark"] or found["tinted"]) and len(found["light"]) > max(len(found["dark"]), len(found["tinted"])) * 2:
             print("注意: 浅色 rendition 远多于深/着色 (含备用图标同名), "
                   "已全部替换成新图标, 备用图标将与主图标相同.")
