@@ -1,39 +1,138 @@
-// 黄果短剧 映匣/TVBox JS 源 v1.0.0（2026-12-31 实测接口）
-// 接口：huangguoai.com /api/videos、/api/videos/category/{id}、/api/search、
+// 黄果短剧 映匣/TVBox JS 源 v1.1.0（2026-12-31）
+// v1.1.0 修复真机列表为空：主站 huangguoai.com 手机直连常被墙，
+// 改走发布页镜像线路（同 HGhub 黄果插件）：从 huangguoai.pages.dev /
+// huang-guo.pages.dev 的 publish.js 解析 urls × subdomains 拼镜像域名，
+// 逐个试到能返回数据为止并记住能用的线路；主站保留兜底。
+// 接口：/api/videos、/api/videos/category/{id}、/api/search、
 // /api/videos/{id}、POST /api/videos/{id}/episodes/{ep}/playback
 // 播放返回直连 m3u8（streams.main），parse:0 直连播放，不走解析跳转。
 // 封面为 AES 密文，映匣无法解密，故不填 vod_pic，避免破图。
 // host 提供 req(url,{method,headers,data}) -> {code,content,headers}
 
-const BASE = 'https://huangguoai.com';
+const MAIN = 'https://huangguoai.com';
+const PUBLISH_PAGES = ['https://huangguoai.pages.dev/', 'https://huang-guo.pages.dev/'];
 const HEADERS = {
   'Referer': 'https://huangguoai.com/',
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
   'Accept': 'application/json',
 };
 const SIZE = 24;
+const MAX_ATTEMPTS = 8;
+
+let basesCache = null;   // 已解析的线路列表（镜像在前，主站兜底）
+let workingBase = null;  // 上次成功返回数据的线路
+
+async function rawReq(url, opts) {
+  try {
+    const res = await req(url, opts || { method: 'GET', headers: HEADERS });
+    if (!res) return null;
+    if (typeof res === 'string') return res;
+    return res.content != null ? String(res.content) : (res.data != null ? String(res.data) : null);
+  } catch (e) {
+    return null;
+  }
+}
+
+function parseArray(js, name) {
+  const m = new RegExp('(?:var|let|const)\\s+' + name + '\\s*=\\s*\\[([\\s\\S]*?)\\]').exec(js);
+  if (!m) return [];
+  const out = [];
+  const re = /'([^']*)'|"([^"]*)"/g;
+  let s;
+  while ((s = re.exec(m[1]))) {
+    const v = String(s[1] != null ? s[1] : s[2]).trim().toLowerCase();
+    if (v) out.push(v);
+  }
+  return out;
+}
+
+function validHost(h) {
+  return /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(h)
+    && !/^\d+\.\d+\.\d+\.\d+$/.test(h)
+    && !/\.(local|internal|lan|home)$/.test(h);
+}
+
+async function resolveBases() {
+  if (basesCache) return basesCache;
+  const hosts = [];
+  const seen = new Set(['huangguoai.com']);
+  for (const page of PUBLISH_PAGES) {
+    const html = await rawReq(page, { method: 'GET', headers: HEADERS });
+    let scriptUrl = page + 'publish.js';
+    if (html) {
+      const m = /src\s*=\s*["']([^"']*publish\.js[^"']*)["']/i.exec(html);
+      if (m) {
+        const src = m[1].trim();
+        if (/^https:\/\//i.test(src)) scriptUrl = src;
+        else if (src.charAt(0) === '/') scriptUrl = page.replace(/\/$/, '') + src;
+        else scriptUrl = page + src.replace(/^\.\//, '');
+      }
+    }
+    const js = await rawReq(scriptUrl, { method: 'GET', headers: HEADERS });
+    if (!js) continue;
+    const domains = parseArray(js, 'urls').map(d => d.replace(/\/+$/, ''));
+    const subs = parseArray(js, 'subdomains');
+    // 域名与子域名交错，任一域名被墙时后面还有别的域名可试
+    const max = Math.max(domains.length, subs.length);
+    for (let i = 0; i < max; i++) {
+      for (const domain of domains) {
+        if (!validHost(domain)) continue;
+        const candidates = subs.length
+          ? [subs[i % subs.length] + '.' + domain]
+          : [domain];
+        for (const host of candidates) {
+          if (!validHost(host) || seen.has(host)) continue;
+          seen.add(host);
+          hosts.push('https://' + host);
+        }
+      }
+      if (hosts.length >= 24) break;
+    }
+    if (hosts.length) break;
+  }
+  basesCache = hosts.concat([MAIN]);
+  return basesCache;
+}
 
 async function api(path, query, body) {
-  let url = BASE + path;
   const qs = [];
-  for (const [k, v] of Object.entries(query || {})) {
+  for (const k of Object.keys(query || {})) {
+    const v = query[k];
     if (v !== undefined && v !== null && v !== '') qs.push(k + '=' + encodeURIComponent(String(v)));
   }
-  if (qs.length) url += '?' + qs.join('&');
+  const suffix = path + (qs.length ? '?' + qs.join('&') : '');
   const headers = Object.assign({}, HEADERS);
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const res = await req(url, {
+  const opts = {
     method: body === undefined ? 'GET' : 'POST',
     headers,
     data: body === undefined ? undefined : JSON.stringify(body),
-  });
-  let data = null;
-  try { data = JSON.parse(res.content); } catch (e) {}
-  if (data && typeof data.status === 'number') {
-    if (data.status !== 1) return null;
-    return data.data !== undefined ? data.data : null;
+  };
+
+  let bases = await resolveBases();
+  if (workingBase) bases = [workingBase].concat(bases.filter(b => b !== workingBase));
+  let attempts = 0;
+  for (const base of bases) {
+    if (attempts >= MAX_ATTEMPTS) break;
+    attempts++;
+    const text = await rawReq(base + suffix, opts);
+    if (!text) continue;
+    let data = null;
+    try { data = JSON.parse(text); } catch (e) { continue; }
+    if (data && typeof data.status === 'number') {
+      if (data.status !== 1) continue;
+      workingBase = base;
+      return data.data !== undefined ? data.data : null;
+    }
+    if (data && typeof data === 'object') {
+      workingBase = base;
+      return data;
+    }
   }
-  return data;
+  // 全部线路失败：清掉缓存，下次重新拉镜像
+  basesCache = null;
+  workingBase = null;
+  return null;
 }
 
 function strip(s) {
@@ -57,8 +156,13 @@ function vod(row) {
   };
 }
 
+function itemsOf(data) {
+  const rows = (data && (data.items || data.list)) || (Array.isArray(data) ? data : []);
+  return rows.filter(r => r && r.id).map(vod);
+}
+
 function listResult(data, page) {
-  const items = ((data && data.items) || []).filter(r => r && r.id).map(vod);
+  const items = itemsOf(data);
   const pagination = (data && data.pagination) || {};
   const pages = Number(pagination.pages || 0);
   return JSON.stringify({
@@ -84,8 +188,7 @@ async function home(filter) {
 
 async function homeVod() {
   const data = await api('/api/videos', { page: 1, size: SIZE });
-  const items = ((data && data.items) || []).filter(r => r && r.id).map(vod);
-  return JSON.stringify({ list: items });
+  return JSON.stringify({ list: itemsOf(data) });
 }
 
 async function category(tid, pg, filter, extend) {
@@ -109,7 +212,8 @@ async function detail(id) {
   let eps = Array.isArray(data.episodes) ? data.episodes.filter(e => e && e.ep_num) : [];
   if (!eps.length) {
     const count = Math.min(Number(data.episode_count || data.total_episodes || 0), 5000);
-    eps = Array.from({ length: count }, (_, i) => ({ ep_num: i + 1 }));
+    eps = [];
+    for (let i = 1; i <= count; i++) eps.push({ ep_num: i });
   }
   const seen = new Set();
   const epStr = eps
