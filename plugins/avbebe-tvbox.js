@@ -1,8 +1,11 @@
-// AVBebe 映匣/TVBox JS 源 v1.2.0（2026-12-31）
-// v1.2.0 提速：视频服务器 52cute.com 关长连接（Connection: close），
-// HTTPS 每段（4 秒一片）都要重新 TCP+TLS 握手，手机上明显卡；
-// 实测同段 HTTP 比 HTTPS 快约三成。详情给两条线路：流畅走 HTTP
-// （默认，画质一样）、备用走 HTTPS（HTTP 被拦时手动切）。
+// AVBebe 映匣/TVBox JS 源 v1.3.0（2026-12-31）
+// v1.3.0 修华语成人AI剧不能播：这类帖子详情页没有 flowplayer/m3u8，
+// 只有一个 iframe 嵌入页 play.52cute.com/e/<code>，集数列表在嵌入页的
+// data-series 里（第1-20集等），每集的直连 m3u8 在各自嵌入页的
+// <source> 里。详情解析出全部集数，play() 时现拉该集嵌入页取 m3u8
+// （地址带时效 token、可能绑 IP，不能在详情里提前嵌好）。
+// 同时撤掉 v1.2.0 的 HTTP「流畅」线路：实测 http 播放列表直接 403，
+// 默认线路反而播不了；改回单条 HTTPS 线路。
 // v1.1.0 提速：域名并行竞速（不再逐个串行等超时）；详情直接把 m3u8
 // 嵌进播放 id，play() 不再重复拉详情页，点播即出地址。
 // 与 HGhub AVBebe 插件 v1.0.7 同一套站点逻辑，改成映匣 spider 接口：
@@ -250,6 +253,43 @@ function playerSrcs(html) {
   return srcs;
 }
 
+// 华语成人AI剧等帖子：详情页只有 iframe 嵌入页，没有 m3u8
+function embedCodes(html) {
+  const codes = [];
+  const re = /play\.52cute\.com\/e\/([A-Za-z0-9]+)/g;
+  let m;
+  while ((m = re.exec(html || ''))) {
+    if (!codes.includes(m[1])) codes.push(m[1]);
+  }
+  return codes;
+}
+
+async function fetchEmbed(code) {
+  return rawReq('https://play.52cute.com/e/' + code, { 'User-Agent': UA, Referer: SITE + '/' });
+}
+
+// 嵌入页 data-series 里有整部剧的集数列表 [{id,number,title}]
+function seriesEpisodes(embedHtml) {
+  const m = /data-series\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(embedHtml || '');
+  if (!m) return [];
+  try {
+    const obj = JSON.parse(decodeEntities(m[1] != null ? m[1] : m[2]));
+    if (obj && Array.isArray(obj.episodes)) {
+      return obj.episodes
+        .filter(e => e && e.id)
+        .map(e => ({ id: String(e.id), number: Number(e.number) || 0 }));
+    }
+  } catch (e) { /* 解析不了就当单集 */ }
+  return [];
+}
+
+function embedSrc(embedHtml) {
+  const m = /<source\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(embedHtml || '')
+    || String(embedHtml || '').match(/(https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*)/);
+  if (!m) return '';
+  return decodeEntities(m[1] != null ? m[1] : m[2]).replace(/\\\//g, '/');
+}
+
 function postId(id) {
   const s = String(Array.isArray(id) ? id[0] : id);
   const m = /\/archives\/(\d+)/.exec(s);
@@ -265,23 +305,32 @@ async function detail(id) {
   const title = (h1 ? strip(h1[1]) : '') || strip(metaContent(html, 'og:title')) || pid;
   const cover = metaContent(html, 'og:image');
   const srcs = playerSrcs(html);
-  const count = Math.max(srcs.length, 1);
-  // 两条线路同一画质：流畅走 HTTP（省每段 TLS 握手，实测快约三成），
-  // 备用走 HTTPS（个别网络/播放器拦 HTTP 时切这条）
-  const lines = [
-    { name: '流畅', to: u => u.replace(/^https:/i, 'http:') },
-    { name: '备用', to: u => u },
-  ];
-  const playUrls = lines.map(line => {
-    const eps = [];
-    for (let i = 0; i < count; i++) {
-      // 直连 m3u8 直接嵌进播放 id，play() 不用再拉一遍详情页
-      // （旧版点播还要重拉 150KB+ 页面，域名慢时要等好几秒才出画面）
-      const playId = srcs[i] ? 'u:' + encodeURIComponent(line.to(srcs[i])) : pid + '|' + i;
-      eps.push((count > 1 ? '第' + (i + 1) + '集' : '播放') + '$' + playId);
+  let eps;
+  if (srcs.length) {
+    // 直连 m3u8 直接嵌进播放 id，play() 不用再拉一遍详情页
+    // （旧版点播还要重拉 150KB+ 页面，域名慢时要等好几秒才出画面）
+    eps = srcs.map((u, i) =>
+      (srcs.length > 1 ? '第' + (i + 1) + '集' : '播放') + '$u:' + encodeURIComponent(u));
+  } else {
+    // 没有 m3u8：华语成人AI剧这类帖子走 iframe 嵌入页，
+    // 拉嵌入页拿 data-series 集数列表，播放 id 只存每集的 video id，
+    // play() 时现拉该集嵌入页取带时效 token 的 m3u8
+    const seen = {};
+    eps = [];
+    for (const code of embedCodes(html)) {
+      const embedHtml = await fetchEmbed(code);
+      const list = seriesEpisodes(embedHtml);
+      const items = list.length ? list : [{ id: code, number: 0 }];
+      for (const ep of items) {
+        if (seen[ep.id]) continue;
+        seen[ep.id] = 1;
+        eps.push({ name: ep.number ? '第' + ep.number + '集' : '', id: ep.id });
+      }
     }
-    return eps.join('#');
-  });
+    eps = eps.map((ep, i) =>
+      (ep.name || (eps.length > 1 ? '第' + (i + 1) + '集' : '播放')) + '$e:' + ep.id);
+    if (!eps.length) eps = ['播放$' + pid + '|0'];
+  }
   return JSON.stringify({
     list: [{
       vod_id: pid,
@@ -290,8 +339,8 @@ async function detail(id) {
       vod_remarks: '',
       vod_year: '',
       vod_content: strip(metaContent(html, 'og:description')),
-      vod_play_from: lines.map(l => l.name).join('$$$'),
-      vod_play_url: playUrls.join('$$$'),
+      vod_play_from: 'AVBebe',
+      vod_play_url: eps.join('#'),
     }],
   });
 }
@@ -299,9 +348,17 @@ async function detail(id) {
 async function play(flag, id, vipFlags) {
   const raw = String(id);
   let url = '';
+  let referer = SITE + '/';
   if (raw.startsWith('u:')) {
     // 详情已嵌好的直连地址，立即返回，不拉页面
     try { url = decodeURIComponent(raw.slice(2)); } catch (e) { url = ''; }
+  } else if (raw.startsWith('e:')) {
+    // AI剧嵌入页：现拉该集嵌入页取 m3u8（带时效 token，可能绑 IP，
+    // 必须在播放当下由手机自己取，不能提前嵌在详情里）
+    const code = raw.slice(2).replace(/[^A-Za-z0-9]/g, '');
+    if (!code) return JSON.stringify({ parse: 0, url: '' });
+    url = embedSrc(await fetchEmbed(code));
+    referer = 'https://play.52cute.com/e/' + code;
   } else {
     const parts = raw.split('|');
     const pid = postId(parts[0]);
@@ -310,14 +367,20 @@ async function play(flag, id, vipFlags) {
     const html = await fetchPath('/archives/' + pid);
     const srcs = playerSrcs(html);
     url = srcs[Math.min(idx, srcs.length - 1)] || '';
+    if (!url) {
+      // 旧缓存详情走的这条：AI剧帖子没有 m3u8，转嵌入页取
+      const codes = embedCodes(html);
+      if (codes.length) {
+        url = embedSrc(await fetchEmbed(codes[0]));
+        referer = 'https://play.52cute.com/e/' + codes[0];
+      }
+    }
   }
   // 只给直连 m3u8，parse:0；拿不到就不给，不走解析跳转
   if (!/\.m3u8($|\?)/i.test(url)) return JSON.stringify({ parse: 0, url: '' });
-  return JSON.stringify({
-    parse: 0,
-    url,
-    header: { 'Referer': SITE + '/', 'User-Agent': UA },
-  });
+  const header = { 'Referer': referer, 'User-Agent': UA };
+  if (referer.startsWith('https://play.52cute.com/')) header['Origin'] = 'https://play.52cute.com';
+  return JSON.stringify({ parse: 0, url, header });
 }
 
 export default { init, home, homeVod, category, detail, play, search };
