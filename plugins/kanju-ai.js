@@ -2,7 +2,7 @@
 export const meta = {
   id: 'kanju-ai',
   name: '看剧AI',
-  version: '1.0.1',
+  version: '1.0.2',
   protocol: 1,
   description: '看剧AI：电影、电视剧、动漫、综艺、短剧，分类浏览与搜索播放，含 m3u8 广告段过滤。',
   author: 'community',
@@ -377,13 +377,23 @@ export default function (hg) {
           const id = keyOf(l); if (seenIds.has(id)) return false; seenIds.add(id); return true;
         });
         const selected = lines.find(l => keyOf(l) === serverId) || lines.find(l => l.selected) || lines[0];
-        let line = selected;
-        if (line.url_kind === 'resolve_ticket' || (line.url && line.url.startsWith('resolve://'))) {
-          const ticket = line.url.slice('resolve://'.length);
-          line = (await withGuest(
-            () => api('/v1/playback/resolve-line', { view: 'compact' }, ctx, { ticket }), ctx)).line;
+        // 直连优先：逐条解析线路，只接受直连 m3u8/mp4，跳过 external/解析页
+        const isDirect = l => l && l.url && /^https:\/\//.test(l.url) &&
+          (/\.m3u8(\?|$)/i.test(l.url) || /\.(mp4|m4v|webm)(\?|$)/i.test(l.url) ||
+           ['hls','m3u8','mp4','progressive'].includes(String(l.url_kind||'').toLowerCase()));
+        let line = null;
+        for (const cand of [selected, ...lines.filter(l => l !== selected)]) {
+          let cur = cand;
+          try {
+            if (cur.url_kind === 'resolve_ticket' || (cur.url && cur.url.startsWith('resolve://'))) {
+              const ticket = cur.url.slice('resolve://'.length);
+              cur = (await withGuest(
+                () => api('/v1/playback/resolve-line', { view: 'compact' }, ctx, { ticket }), ctx)).line;
+            }
+          } catch (e) { continue; }
+          if (isDirect(cur)) { line = cur; break; }
         }
-        if (!line || !line.url || !/^https:\/\//.test(line.url)) fail('UPSTREAM_CHANGED', '站点播放地址结构已变化');
+        if (!line) fail('UPSTREAM_CHANGED', '没有直连播放线路');
         const url = new URL(line.url);
         const fromType = type => {
           const v = String(type || '').toLowerCase().split(';')[0].trim().replace(/_/g, '/');
@@ -398,7 +408,7 @@ export default function (hg) {
         const expires = url.searchParams.get('x-expires');
         return {
           servers: lines.map(l => ({ id: keyOf(l), label: l.label || l.provider_name || l.id })),
-          streams: [{ url: line.url, ...(format ? { format } : { kind: 'external' }),
+          streams: [{ url: line.url, ...(format ? { format } : { format: 'hls' }),
             ...(format === 'hls' ? { transforms: { playlist: { type: 'plugin', name: 'strip-ads' } } } : {}),
             label: line.label, serverId: keyOf(selected) }],
           ...(expires && Number.isFinite(Number(expires)) ? { expiresAt: Number(expires) * 1000 } : {}),

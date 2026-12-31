@@ -16,7 +16,7 @@
 export const meta = {
   id: 'hghub.huangguo',
   name: '黄果短剧',
-  version: '1.0.1',
+  version: '1.0.2',
   protocol: 1,
   kind: 'source',
   mature: true,
@@ -689,7 +689,7 @@ export default hg => {
   function normalizePlay(info) {
     if (!info || typeof info !== 'object') return null;
     const streams = (info.streams && typeof info.streams === 'object') ? info.streams : {};
-    const pick = v => (typeof v === 'string' && v.trim() ? v.trim() : null);
+    const pick = v => (typeof v === 'string' && /\.m3u8(\?|$)/i.test(v.trim()) ? v.trim() : null); // 只接受直连 m3u8
     const main = pick(info.video_url) || pick(streams.main);
     const hevc = pick(info.video_url_hevc) || pick(streams.hevc);
     if (!main && !hevc) return null;

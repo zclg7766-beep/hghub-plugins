@@ -1,7 +1,7 @@
 export const meta = {
   id: 'xnxx-livecams',
   name: 'XNXX Live',
-  version: '1.0.0',
+  version: '1.0.1',
   protocol: 1,
   description: 'XNXX Live Cams：分类、搜索与 HLS 直播播放。',
   author: 'community',
@@ -201,7 +201,7 @@ export default function (hg) {
           const data = await roomContext(username, ctx);
           if (data) {
             status = data.room_status ? String(data.room_status) : '';
-            if (data.hls_source) src = String(data.hls_source);
+            if (data.hls_source && /\.m3u8(\?|$)/i.test(String(data.hls_source))) src = String(data.hls_source);
           }
         } catch (e) { /* 走备用接口 */ }
 
@@ -222,7 +222,7 @@ export default function (hg) {
             });
             if (res.ok) {
               const data = JSON.parse(res.data);
-              if (data && data.success && data.url) src = String(data.url);
+              if (data && data.success && data.url && /\.m3u8(\?|$)/i.test(String(data.url))) src = String(data.url);
             }
           } catch (e) { /* 忽略，下面统一报错 */ }
         }

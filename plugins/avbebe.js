@@ -1,7 +1,7 @@
 export const meta = {
   id: 'avbebe',
   name: 'AVBebe',
-  version: '1.0.7',
+  version: '1.0.8',
   protocol: 1,
   description: 'AVBebe：分类、搜索、详情与 HLS 播放。',
   author: 'community',
@@ -234,8 +234,9 @@ export default function (hg) {
     const t = String(text).replace(/&quot;/g, '"').replace(/&amp;/g, '&');
     try {
       const obj = JSON.parse(t);
-      if (obj && Array.isArray(obj.sources) && obj.sources[0] && obj.sources[0].src) {
-        return String(obj.sources[0].src);
+      if (obj && Array.isArray(obj.sources) && obj.sources.length) {
+        const m3u8 = obj.sources.find(x => x && x.src && /\.m3u8(\?|$)/i.test(String(x.src)));
+        if (m3u8) return String(m3u8.src);
       }
     } catch (e) { /* 不是纯 JSON，继续用正则找 */ }
     let m = t.match(/"src"\s*:\s*"(https?:[^"]+?\.m3u8[^"]*)"/);
