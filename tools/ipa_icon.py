@@ -256,11 +256,20 @@ def car_rebuild(head, blocks, car):
 
 EXACT = {
     # 含带尺寸后缀的 rendition, 如 AppIcon-Dark-180.png (映匣 1.8.71:
-    # dark/tinted 只有 180 的 MLEC 像素块, 其余尺寸是引用块)
-    "light": re.compile(r"^appicon(1024)?\.png$", re.I),
-    "dark": re.compile(r"^appicon(1024)?[-_ ]?dark([-_ ]?\d+)?\.png$", re.I),
-    "tinted": re.compile(r"^appicon(1024)?[-_ ]?tinted([-_ ]?\d+)?\.png$", re.I),
+    # dark/tinted 只有 180 的 MLEC 像素块, 其余尺寸是引用块);
+    # Icon Composer 命名 (玻璃助手 2.3):
+    # AppIcon1024x1024_UIAppearanceAny/Dark_<uuid>.png,
+    # AppIcon1024x1024_ISAppearanceTintable_<uuid>.png
+    "light": re.compile(r"^appicon(1024)?\.png$|uiappearanceany", re.I),
+    "dark": re.compile(
+        r"^appicon(1024)?[-_ ]?dark([-_ ]?\d+)?\.png$|uiappearancedark", re.I),
+    "tinted": re.compile(
+        r"^appicon(1024)?[-_ ]?tinted([-_ ]?\d+)?\.png$|isappearancetintable",
+        re.I),
 }
+# classify 顺序: tinted/dark 先于 light, 免得 UIAppearanceAny 的
+# light 正则抢走带外观名的块 (EXACT 字典序 light 在前, 需显式排序)
+_CLASSIFY_ORDER = ("tinted", "dark", "light")
 
 
 def classify_car(car):
@@ -275,8 +284,8 @@ def classify_car(car):
         w, h = struct.unpack("<2I", blk[12:20])
         hit = None
         if w and w == h and bytes(blk[288:292]) == b"MLEC":
-            for app, rx in EXACT.items():
-                if rx.match(name):
+            for app in _CLASSIFY_ORDER:
+                if EXACT[app].search(name):
                     hit = app; break
         if hit:
             found[hit].append(i)
@@ -446,8 +455,8 @@ def add_missing_appearances(head, blocks, variants, lzfse):
     for blk in blocks:
         if len(blk) > 292 and blk[:4] == b"ISTC" and blk[288:292] == b"MLEC":
             name = bytes(blk[40:168]).split(b"\0")[0].decode(errors="replace")
-            for app, rx in EXACT.items():
-                if rx.match(name):
+            for app in _CLASSIFY_ORDER:
+                if EXACT[app].search(name):
                     names.add(app)
     missing = [a for a in APPEARANCES if a not in names]
     if not missing:
@@ -482,7 +491,7 @@ def add_missing_appearances(head, blocks, variants, lzfse):
         if len(blk) <= 292 or blk[:4] != b"ISTC" or blk[288:292] != b"MLEC":
             continue
         name = bytes(blk[40:168]).split(b"\0")[0].decode(errors="replace")
-        if not EXACT["light"].match(name):
+        if not EXACT["light"].search(name) or EXACT["dark"].search(name) or EXACT["tinted"].search(name):
             continue
         kt = key_tuple(kidx)
         if kt and kt[0] == 0:
