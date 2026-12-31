@@ -1,1 +1,1 @@
-{"sites":[{"api":"https://cdn.jsdelivr.net/gh/zclg7766-beep/hghub-plugins@main/plugins/huangguo-tvbox.js","filterable":0,"key":"huangguo","name":"黄果短剧","quickSearch":1,"searchable":1,"type":3}]}
+{"sites":[{"api":"https://cdn.jsdelivr.net/gh/zclg7766-beep/hghub-plugins@main/plugins/huangguo-tvbox.js","filterable":0,"key":"huangguo","name":"黄果短剧","quickSearch":1,"searchable":1,"type":3},{"api":"https://cdn.jsdelivr.net/gh/zclg7766-beep/hghub-plugins@main/plugins/avbebe-tvbox.js","filterable":0,"key":"avbebe","name":"AVBebe","quickSearch":1,"searchable":1,"type":3}]}
