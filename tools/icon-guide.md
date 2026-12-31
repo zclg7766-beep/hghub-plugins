@@ -14,6 +14,7 @@
 2. 原图整图（catalog）：浅色白底原图、深色 #1C1C1E 底、着色灰阶，替换 Assets.car 里 light/dark/tinted rendition，保留 CFBundleIconName。适合大厂原图标那种整图。深色 rendition 的 MLEC flag 要用 3（不透明），纯黑底太黑、深灰 #1C1C1E 跟其它图标一致。纯黑符号在深色/着色会消失，要反色（白云黑箭头那种）。
 
 ## 坑
+- pngkeep 不是万能（2026-12-31 映匣 1.8.71 实测）：原包主图标本身是深色底（catalog 浅色 rendition 角落 #201E1E），且 catalog 带 AppIcon-Dark-<尺寸>/AppIcon-Tinted-<尺寸> 小尺寸 rendition 时，透明底符号 PNG 在普通（浅色）模式下被系统垫成黑底，预览白底不算数。这种包改走 catalog 不透明整图：浅色白底、深色 #1C1C1E、着色黑底灰阶，替换全部主图标 MLEC rendition（含带尺寸后缀的 dark/tinted，只认带像素的块、同名引用块不用动），回退 PNG 也写不透明浅色版（原包 PNG 常是 CgBI 格式读不了，按文件名推尺寸），保留 CFBundleIconName，删备用图标。深色 rendition 的 MLEC flag 用 3（不透明），不要照抄原包透明符号的 flag 1。
 - catalog 路线着色曾不变色，预览对不等于装上对，必须真机看浅/深/着色三版。
 - 工具 scale 会把符号填满，烘焙好的留白会被吃掉，注意缩放比例。
 - 源图白框残留会在图标里留一圈细线，要去白边腐蚀边缘。

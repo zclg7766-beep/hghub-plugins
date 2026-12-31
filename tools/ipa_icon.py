@@ -24,6 +24,18 @@
   3. Antunes 就是透明底 PNG 路线, 深/着色一直正常, 可作参照.
   4. 应用内的图标选择/商店等入口写死在程序里, 改文件删不掉.
   5. 预览图第三张垫的蓝色只是示意, 不是实际着色效果.
+  6. pngkeep 不是万能 (2026-12-31 映匣 1.8.71 实测): 原包主图标
+     本身是深色底 (catalog 浅色 rendition 角落 #201E1E), 且
+     catalog 带 AppIcon-Dark-<尺寸>/AppIcon-Tinted-<尺寸> 小尺寸
+     rendition 时, 透明底符号 PNG 在普通 (浅色) 模式下被系统
+     垫成黑底, 预览的白底不算数. 这种包改走 catalog 不透明
+     整图路线: 浅色白底/深色 #1C1C1E/着色黑底灰阶, 替换全部
+     主图标 MLEC rendition (含带尺寸后缀的 dark/tinted),
+     回退 PNG 也写不透明浅色版, 保留 CFBundleIconName,
+     删备用图标. inspect 会提示这种包.
+  7. catalog 深色 rendition 的 MLEC flag 用 3 (不透明), 不要用
+     原包透明符号的 flag 1, 否则深色底可能被系统重新垫色;
+     浅色/着色同样 flag 3 (Cloudn/映匣 1.8.70 做法).
 
 路线:
   pngkeep  推荐. 透明底 PNG 符号 + 保留 Assets.car 界面资源 +
@@ -50,6 +62,15 @@ def load_lzfse():
         return lzfse
     except ImportError:
         pass
+    # 工具同目录的 lzfse.py + liblzfse.so (本仓库 tools 旁的本地副本)
+    here = os.path.dirname(os.path.abspath(__file__))
+    if os.path.exists(os.path.join(here, "lzfse.py")):
+        sys.path.insert(0, here)
+        try:
+            import lzfse
+            return lzfse
+        except Exception:
+            sys.path.pop(0)
     for pat in ("~/workspace/*/venv/lib/python*/site-packages",
                 "~/workspace/*/*/venv/lib/python*/site-packages"):
         for d in sorted(glob.glob(os.path.expanduser(pat))):
@@ -205,14 +226,17 @@ def car_rebuild(head, blocks, car):
 
 
 EXACT = {
+    # 含带尺寸后缀的 rendition, 如 AppIcon-Dark-180.png (映匣 1.8.71:
+    # dark/tinted 只有 180 的 MLEC 像素块, 其余尺寸是引用块)
     "light": re.compile(r"^appicon(1024)?\.png$", re.I),
-    "dark": re.compile(r"^appicon(1024)?[-_ ]?dark\.png$", re.I),
-    "tinted": re.compile(r"^appicon(1024)?[-_ ]?tinted\.png$", re.I),
+    "dark": re.compile(r"^appicon(1024)?[-_ ]?dark([-_ ]?\d+)?\.png$", re.I),
+    "tinted": re.compile(r"^appicon(1024)?[-_ ]?tinted([-_ ]?\d+)?\.png$", re.I),
 }
 
 
 def classify_car(car):
-    """返回 {appearance: [block_index...]}, 非图标 ISTC 数."""
+    """返回 {appearance: [block_index...]}, 非图标 ISTC 数.
+    只认带 MLEC 像素的块; 338 字节左右的同名块是引用/属性块, 不替换."""
     _, blocks = car_blocks(car)
     found, other = {"light": [], "dark": [], "tinted": []}, 0
     for i, blk in enumerate(blocks):
@@ -221,7 +245,7 @@ def classify_car(car):
         name = bytes(blk[40:168]).split(b"\0")[0].decode(errors="replace")
         w, h = struct.unpack("<2I", blk[12:20])
         hit = None
-        if w == 1024 and h == 1024:
+        if w and w == h and bytes(blk[288:292]) == b"MLEC":
             for app, rx in EXACT.items():
                 if rx.match(name):
                     hit = app; break
@@ -233,15 +257,19 @@ def classify_car(car):
 
 
 def mlec(im, appearance, lzfse):
-    if appearance == "tinted":  # GA8: 灰+alpha, stride 2048
-        raw, stride, flag = im.convert("LA").tobytes(), 2048, 3
+    # flag 一律 3 (不透明整图); 深色原包常是 flag 1 透明符号, 照抄
+    # 会让系统重新垫底色 (2026-12-31 映匣 1.8.71 教训).
+    w, h = im.size
+    if appearance == "tinted":  # GA8: 灰+alpha
+        raw, stride, flag = im.convert("LA").tobytes(), w * 2, 3
     else:  # BGRA
-        r, g, b, a = im.split()
+        r, g, b, a = im.convert("RGBA").split()
         raw = Image.merge("RGBA", (b, g, r, a)).tobytes()
-        stride, flag = 4096, (3 if appearance == "light" else 1)
+        stride, flag = w * 4, 3
     out = b"MLEC" + struct.pack("<3I", flag, 4, 4)
     y = 0
-    for rows in (341, 341, 341, 1):
+    while y < h:
+        rows = min(341, h - y)
         comp = lzfse.compress(raw[y * stride:(y + rows) * stride])
         out += b"KCBC" + b"\0" * 8 + struct.pack("<2I", rows, len(comp)) + comp
         y += rows
@@ -251,24 +279,31 @@ def mlec(im, appearance, lzfse):
 def patch_car(car, variants, lzfse):
     found, _ = classify_car(car)
     head, blocks = car_blocks(car)
-    bodies = {app: mlec(im, app, lzfse) for app, im in variants.items()}
+    bodies = {}
     replaced = {}
     for app, idxs in found.items():
         for i in idxs:
             blk = blocks[i]
+            w, h = struct.unpack("<2I", blk[12:20])
+            if (app, w, h) not in bodies:
+                im = variants[app]
+                if im.size != (w, h):
+                    im = im.resize((w, h), Image.LANCZOS)
+                bodies[(app, w, h)] = mlec(im, app, lzfse)
+            body = bodies[(app, w, h)]
             hdr = bytearray(blk[:288])
             if app == "tinted":
                 hdr[24:28] = b" 8AG"
                 hdr[28:32] = struct.pack("<I", 2)
                 if struct.unpack("<2I", hdr[276:284]) == (1007, 4):
-                    hdr[284:288] = struct.pack("<I", 2048)
+                    hdr[284:288] = struct.pack("<I", w * 2)
             else:
                 hdr[24:28] = b"BGRA"
                 hdr[28:32] = struct.pack("<I", 4)
                 if struct.unpack("<2I", hdr[276:284]) == (1007, 4):
-                    hdr[284:288] = struct.pack("<I", 4096)
-            hdr[180:184] = struct.pack("<I", len(bodies[app]))
-            blocks[i] = bytearray(bytes(hdr) + bodies[app])
+                    hdr[284:288] = struct.pack("<I", w * 4)
+            hdr[180:184] = struct.pack("<I", len(body))
+            blocks[i] = bytearray(bytes(hdr) + body)
             replaced[app] = replaced.get(app, 0) + 1
     return car_rebuild(head, blocks, car), replaced
 
@@ -344,19 +379,25 @@ def main():
         print(f"注意: 有备用图标 {alt // 2} 个 (只有浅色版, 无着色版, "
               f"选中后着色模式会变白并盖掉主图标); "
               f"加 --remove-alternate 可全部删掉.")
-    catalog_ok = has_car and all(found[k] for k in found)
+    # catalog 只要有浅色 MLEC 就能走; dark/tinted 有就一并替换,
+    # 没有的靠系统从不透明浅色整图生成 (不要因此放弃 catalog).
+    catalog_ok = has_car and bool(found["light"])
     mode = args.mode
     if mode == "auto":
         mode = "pngkeep"  # 2026-12-29 实测: catalog 着色不变色
     print(f"路线: {mode}" + ("" if catalog_ok or mode == "png"
-          else " (catalog 缺版, 强制 catalog 会失败)"))
+          else " (catalog 无浅色 rendition, 强制 catalog 会失败)"))
+    if mode in ("png", "pngkeep") and (found["dark"] or found["tinted"]):
+        print("警告: catalog 带 dark/tinted rendition, 透明底符号在浅色"
+              "模式可能被系统垫黑底 (2026-12-31 映匣 1.8.71 实测); "
+              "这种包优先 --mode catalog 不透明整图.")
     if args.inspect:
         return
     if not args.image:
         sys.exit("缺图片参数")
     if mode == "catalog" and not catalog_ok:
-        sys.exit("catalog 缺浅/深/着色任一版, 原地替换不了. 用 --mode png "
-                 "(删 catalog 走 PNG 自动生成) 或先给包补齐三版 rendition.")
+        sys.exit("catalog 无浅色 rendition, 原地替换不了. 用 --mode pngkeep "
+                 "(透明底 PNG, 系统自动生成三版).")
     if mode == "png" and has_car:
         print(f"警告: 将删除 Assets.car ({len(zin.read(car_name))//1024}KB, "
               f"含 {other} 个非主图标 ISTC): 备用图标失效, 界面资源可能丢失.")
@@ -403,17 +444,26 @@ def main():
         print("已删自带备用图标, 图标走透明底 PNG, 系统自动生成三版.")
     new_plist = plistlib.dumps(plist, fmt=plistlib.FMT_BINARY)
 
-    # catalog 路线: 回退 PNG 换浅色版
+    # catalog 路线: 回退 PNG 换不透明浅色版. 原包 PNG 常是 CgBI
+    # 优化格式, Pillow 读不了, 按文件名推尺寸, 不能留原图标 PNG.
     fallback = {}
     if mode == "catalog":
+        size_by_name = dict(PNG_SIZES)
         for n in png_icons:
+            base = os.path.basename(n)
             try:
                 old = Image.open(io.BytesIO(zin.read(n)))
-                buf = io.BytesIO()
-                light.resize(old.size, Image.LANCZOS).save(buf, "PNG")
-                fallback[n] = buf.getvalue()
+                old.load()
+                size = old.size
             except Exception:
-                pass
+                s = size_by_name.get(base)
+                if not s:
+                    m = re.search(r"(\d+(?:\.\d+)?)x\d+@(\d+)x", base)
+                    s = int(float(m.group(1)) * int(m.group(2))) if m else 180
+                size = (s, s)
+            buf = io.BytesIO()
+            light.resize(size, Image.LANCZOS).convert("RGB").save(buf, "PNG")
+            fallback[n] = buf.getvalue()
 
     skip = set()
     if mode in ("png", "pngkeep"):
@@ -449,7 +499,7 @@ def main():
     if mode == "catalog":
         f2, _ = classify_car(z2.read(car_name))
         checks.append("rendition=" + ",".join(f"{k}x{len(v)}" for k, v in f2.items()))
-        assert all(f2[k] for k in f2)
+        assert f2["light"], "浅色 rendition 丢失"
     else:
         if mode == "png":
             assert car_name not in z2.namelist()
