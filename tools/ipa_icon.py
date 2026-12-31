@@ -40,7 +40,21 @@
      补 UIAppearanceDark=1 / ISAppearanceTintable=10 (按名字排序),
      更新 BOM 头 nb. 仅支持 RENDITIONS/APPEARANCEKEYS 都是单叶
      B 树的小 catalog; 多层树 (映匣/Cloudn 那种) 不自动新增,
-     会明确警告. 新增做法待真机确认三版都变色后才算验证.
+     会明确警告.
+     2026-12-31 One 三种模式版真机深/着色仍白底, 排查定版:
+     BOM B 树叶节点不只有 (value,key) 条目表, 固定 key 长的树
+     (RENDITIONS) 条目表后隔 4 字节还有一份内联 key 副本按
+     条目顺序排列, 节点长度 = blockSize + 条目数*key长
+     (One 4240=4096+8*18, Cloudn 9216=4096+256*20); 只改
+     条目表会把新条目写进内联 key 区, 系统按内联 key 查找
+     就认不到新增 rendition. 还必须同步: 两棵树的 tree 头
+     总条目数 (偏移16 BE u32), CARHEADER 偏移16 LE u32 的
+     rendition 总数. APPEARANCEKEYS 原包只有 UIAppearanceAny
+     时是固定 key 长15 的树, 补进长度不同的 Dark/Tintable
+     名字后要转成可变长树 (tree 头偏移21 key长写 ffffffff, 叶节点截回 blockSize、无内联 key), 这正是
+     Cloudn/映匣/Antunes 能变色包的外观树形态. FACETKEYS
+     AppIcon 值与 BITMAPKEYS 6849 值 One 与 Antunes 本就相同,
+     不用改; ISTC 头与 Cloudn Dark/Tinted 逐项相同.
   3. catalog 深色 rendition 的 MLEC flag 用 3 (不透明), 不要照抄
      原包透明符号的 flag 1, 否则深色底可能被系统重新垫色;
      浅色/着色同样 flag 3 (Cloudn / 映匣 1.8.70 做法).
@@ -366,15 +380,62 @@ def tree_leaf(blocks, tree_idx):
     return child, entries
 
 
-def leaf_write(blocks, leaf_idx, entries):
-    node = bytearray(blocks[leaf_idx])
-    if 12 + len(entries) * 8 > len(node):
-        return False
+def tree_info(blocks, tree_idx):
+    """BOM tree 头: magic, version, child, blockSize, 总条目数,
+    标志字节, u32 BE key 长 (ffffffff=可变长).
+    对照 One/Antunes/Cloudn/映匣原包逐项核对 (2026-12-31)."""
+    tree = bytes(blocks[tree_idx])
+    if tree[:4] != b"tree" or len(tree) < 29:
+        return None
+    child, block_size, count = struct.unpack(">3I", tree[8:20])
+    keylen = struct.unpack(">I", tree[21:25])[0]
+    return {"child": child, "block_size": block_size, "count": count,
+            "variable": keylen == 0xFFFFFFFF,
+            "keylen": 0 if keylen == 0xFFFFFFFF else keylen}
+
+
+def leaf_write(blocks, leaf_idx, entries, key_blobs=None,
+               block_size=4096, fixed_keylen=None):
+    """重写单叶节点. 固定 key 长: 条目表后隔 4 字节是内联 key
+    副本 (按条目顺序), 节点长 = blockSize + 条目数*key长;
+    只写条目表会写坏内联 key 区, 系统就认不到新条目
+    (2026-12-31 One 深/着色白底根因). 可变长: 节点长 =
+    blockSize, 无内联 key, 靠 key 块本身查找."""
+    old = bytes(blocks[leaf_idx])
+    if fixed_keylen:
+        if key_blobs is None or len(key_blobs) != len(entries) or \
+                any(len(b) != fixed_keylen for b in key_blobs):
+            return False
+        size = block_size + len(entries) * fixed_keylen
+        if 16 + len(entries) * (8 + fixed_keylen) > size:
+            return False
+    else:
+        size = block_size
+        if 12 + len(entries) * 8 > size:
+            return False
+    node = bytearray(size)
+    node[:12] = old[:12]
+    node[0:2] = struct.pack(">H", 1)
     node[2:4] = struct.pack(">H", len(entries))
     for i, (v, k) in enumerate(entries):
         node[12 + i * 8:20 + i * 8] = struct.pack(">2I", v, k)
+    if fixed_keylen:
+        off = 16 + len(entries) * 8
+        for blob in key_blobs:
+            node[off:off + fixed_keylen] = blob
+            off += fixed_keylen
     blocks[leaf_idx] = node
     return True
+
+
+def tree_header_write(blocks, tree_idx, total_count, variable=False):
+    """同步 tree 头总条目数; variable=True 时转可变长树形态
+    (Cloudn/映匣/Antunes 外观树: 偏移21 key长写 ffffffff)."""
+    tree = bytearray(blocks[tree_idx])
+    tree[16:20] = struct.pack(">I", total_count)
+    if variable:
+        tree[21:25] = b"\xff\xff\xff\xff"
+    blocks[tree_idx] = tree
 
 
 def add_missing_appearances(head, blocks, variants, lzfse):
@@ -402,6 +463,13 @@ def add_missing_appearances(head, blocks, variants, lzfse):
         return {}, "RENDITIONS/APPEARANCEKEYS 不是单叶 B 树 (大 catalog), 不自动新增"
     rend_leaf, rend_entries = rend
     app_leaf, app_entries = appear
+    rend_info = tree_info(blocks, vs["RENDITIONS"])
+    app_info = tree_info(blocks, vs["APPEARANCEKEYS"])
+    if not rend_info or not app_info or rend_info["variable"]:
+        return {}, "RENDITIONS/APPEARANCEKEYS tree 头形态不认识, 不敢新增"
+    if rend_info["count"] != len(rend_entries) or \
+            app_info["count"] != len(app_entries):
+        return {}, "tree 头条目数与单叶条目数不一致, 不敢新增"
 
     def key_tuple(kidx):
         blk = blocks[kidx]
@@ -424,6 +492,8 @@ def add_missing_appearances(head, blocks, variants, lzfse):
     keylen = len(blocks[rend_entries[0][1]]) if rend_entries else 0
     if any(len(blocks[k]) != keylen for _, k in rend_entries):
         return {}, "rendition key 长度不一致, 不敢新增"
+    if rend_info["keylen"] != keylen:
+        return {}, "RENDITIONS tree 头 key 长与 key 块不一致, 不敢新增"
 
     def alloc(data):
         for i in range(1, len(blocks)):
@@ -462,12 +532,19 @@ def add_missing_appearances(head, blocks, variants, lzfse):
             nidx = alloc(bytes(hdr) + body)
             new_entries.append((nidx, kidx))
             added[app] = added.get(app, 0) + 1
-    # B 树条目按 key 元组升序 (原包即如此), 插入后整体重排
+    # B 树条目按 key 元组升序 (原包即如此), 插入后整体重排;
+    # 内联 key 副本必须同步重写, tree 头总数同步 (见教训 2)
     new_entries.sort(key=lambda e: key_tuple(e[1]))
-    if not leaf_write(blocks, rend_leaf, new_entries):
+    if not leaf_write(blocks, rend_leaf, new_entries,
+                      key_blobs=[bytes(blocks[k]) for _, k in new_entries],
+                      block_size=rend_info["block_size"],
+                      fixed_keylen=keylen):
         return {}, "RENDITIONS 叶节点容量不足"
+    tree_header_write(blocks, vs["RENDITIONS"], len(new_entries))
 
-    # APPEARANCEKEYS 补外观名 -> 代码, 按名字字节序
+    # APPEARANCEKEYS 补外观名 -> 代码, 按名字字节序. 原树固定
+    # key 长 (只有 UIAppearanceAny 时长15) 而新名字长度不同,
+    # 必须转可变长树, 与 Cloudn/映匣/Antunes 外观树一致.
     have = {bytes(blocks[k]) for _, k in app_entries}
     new_app = list(app_entries)
     for app in missing:
@@ -478,8 +555,26 @@ def add_missing_appearances(head, blocks, variants, lzfse):
         vidx = alloc(struct.pack("<H", code))
         new_app.append((vidx, kidx))
     new_app.sort(key=lambda e: bytes(blocks[e[1]]))
-    if not leaf_write(blocks, app_leaf, new_app):
+    app_blobs = [bytes(blocks[k]) for _, k in new_app]
+    app_variable = app_info["variable"] or \
+        any(len(b) != app_info["keylen"] for b in app_blobs)
+    if not leaf_write(blocks, app_leaf, new_app,
+                      key_blobs=None if app_variable else app_blobs,
+                      block_size=app_info["block_size"],
+                      fixed_keylen=None if app_variable
+                      else app_info["keylen"]):
         return {}, "APPEARANCEKEYS 叶节点容量不足"
+    tree_header_write(blocks, vs["APPEARANCEKEYS"], len(new_app),
+                      variable=app_variable)
+
+    # CARHEADER 偏移16 LE u32 = rendition 总数 (One 8 / Cloudn
+    # 815 / 映匣 3278), 新增后同步; 与旧总数对不上就不乱改.
+    if "CARHEADER" in vs:
+        ch = bytearray(blocks[vs["CARHEADER"]])
+        if len(ch) >= 20 and \
+                struct.unpack("<I", ch[16:20])[0] == len(rend_entries):
+            ch[16:20] = struct.pack("<I", len(new_entries))
+            blocks[vs["CARHEADER"]] = ch
 
     # BOM 头 nb = 最大已用块索引 (原包 nb 即如此)
     head = list(head)
