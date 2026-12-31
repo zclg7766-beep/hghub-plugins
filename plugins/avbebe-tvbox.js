@@ -1,4 +1,8 @@
-// AVBebe 映匣/TVBox JS 源 v1.1.0（2026-12-31）
+// AVBebe 映匣/TVBox JS 源 v1.2.0（2026-12-31）
+// v1.2.0 提速：视频服务器 52cute.com 关长连接（Connection: close），
+// HTTPS 每段（4 秒一片）都要重新 TCP+TLS 握手，手机上明显卡；
+// 实测同段 HTTP 比 HTTPS 快约三成。详情给两条线路：流畅走 HTTP
+// （默认，画质一样）、备用走 HTTPS（HTTP 被拦时手动切）。
 // v1.1.0 提速：域名并行竞速（不再逐个串行等超时）；详情直接把 m3u8
 // 嵌进播放 id，play() 不再重复拉详情页，点播即出地址。
 // 与 HGhub AVBebe 插件 v1.0.7 同一套站点逻辑，改成映匣 spider 接口：
@@ -262,13 +266,22 @@ async function detail(id) {
   const cover = metaContent(html, 'og:image');
   const srcs = playerSrcs(html);
   const count = Math.max(srcs.length, 1);
-  const eps = [];
-  for (let i = 0; i < count; i++) {
-    // 直连 m3u8 直接嵌进播放 id，play() 不用再拉一遍详情页
-    // （旧版点播还要重拉 150KB+ 页面，域名慢时要等好几秒才出画面）
-    const playId = srcs[i] ? 'u:' + encodeURIComponent(srcs[i]) : pid + '|' + i;
-    eps.push((count > 1 ? '第' + (i + 1) + '集' : '播放') + '$' + playId);
-  }
+  // 两条线路同一画质：流畅走 HTTP（省每段 TLS 握手，实测快约三成），
+  // 备用走 HTTPS（个别网络/播放器拦 HTTP 时切这条）
+  const lines = [
+    { name: '流畅', to: u => u.replace(/^https:/i, 'http:') },
+    { name: '备用', to: u => u },
+  ];
+  const playUrls = lines.map(line => {
+    const eps = [];
+    for (let i = 0; i < count; i++) {
+      // 直连 m3u8 直接嵌进播放 id，play() 不用再拉一遍详情页
+      // （旧版点播还要重拉 150KB+ 页面，域名慢时要等好几秒才出画面）
+      const playId = srcs[i] ? 'u:' + encodeURIComponent(line.to(srcs[i])) : pid + '|' + i;
+      eps.push((count > 1 ? '第' + (i + 1) + '集' : '播放') + '$' + playId);
+    }
+    return eps.join('#');
+  });
   return JSON.stringify({
     list: [{
       vod_id: pid,
@@ -277,8 +290,8 @@ async function detail(id) {
       vod_remarks: '',
       vod_year: '',
       vod_content: strip(metaContent(html, 'og:description')),
-      vod_play_from: 'AVBebe',
-      vod_play_url: eps.join('#'),
+      vod_play_from: lines.map(l => l.name).join('$$$'),
+      vod_play_url: playUrls.join('$$$'),
     }],
   });
 }
