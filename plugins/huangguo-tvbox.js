@@ -1,4 +1,9 @@
-// 黄果短剧 映匣/TVBox JS 源 v1.1.0（2026-12-31）
+// 黄果短剧 映匣/TVBox JS 源 v1.2.0（2026-12-31）
+// v1.2.0 修时好时坏：v1.1.0 每次都要先拉发布页再逐条试镜像线路，
+// 慢且容易超时刷不出来。改成官方 CloudFront 高速线路（publish.js
+// 的 highSpeedUrls）优先直连，正常情况只发一次请求；高速线路全挂
+// 才去发布页解析镜像线路兜底。列表请求 60 秒缓存+并发去重，
+// 打开页面 homeVod 与 category 的重复请求只发一次。
 // v1.1.0 修复真机列表为空：主站 huangguoai.com 手机直连常被墙，
 // 改走发布页镜像线路（同 HGhub 黄果插件）：从 huangguoai.pages.dev /
 // huang-guo.pages.dev 的 publish.js 解析 urls × subdomains 拼镜像域名，
@@ -10,6 +15,12 @@
 // host 提供 req(url,{method,headers,data}) -> {code,content,headers}
 
 const MAIN = 'https://huangguoai.com';
+// 官方高速线路种子（publish.js 的 highSpeedUrls，2026-12-31 实测最稳）；
+// 域名轮换后种子失效也没关系，失败会自动去发布页解析新线路。
+const SEED_BASES = [
+  'https://d2f1636icqru0f.cloudfront.net',
+  'https://d2prlw64zv3q3a.cloudfront.net',
+];
 const PUBLISH_PAGES = ['https://huangguoai.pages.dev/', 'https://huang-guo.pages.dev/'];
 const HEADERS = {
   'Referer': 'https://huangguoai.com/',
@@ -24,7 +35,15 @@ let workingBase = null;  // 上次成功返回数据的线路
 
 async function rawReq(url, opts) {
   try {
-    const res = await req(url, opts || { method: 'GET', headers: HEADERS });
+    let p = req(url, opts || { method: 'GET', headers: HEADERS });
+    // 单条线路最多等 6 秒，挂住就切下一条，不拖死整页（宿主无定时器则跳过）
+    if (typeof setTimeout === 'function') {
+      p = Promise.race([
+        Promise.resolve(p).catch(() => null),
+        new Promise(resolve => setTimeout(() => resolve(null), 6000)),
+      ]);
+    }
+    const res = await p;
     if (!res) return null;
     if (typeof res === 'string') return res;
     return res.content != null ? String(res.content) : (res.data != null ? String(res.data) : null);
@@ -57,19 +76,15 @@ async function resolveBases() {
   const hosts = [];
   const seen = new Set(['huangguoai.com']);
   for (const page of PUBLISH_PAGES) {
-    const html = await rawReq(page, { method: 'GET', headers: HEADERS });
-    let scriptUrl = page + 'publish.js';
-    if (html) {
-      const m = /src\s*=\s*["']([^"']*publish\.js[^"']*)["']/i.exec(html);
-      if (m) {
-        const src = m[1].trim();
-        if (/^https:\/\//i.test(src)) scriptUrl = src;
-        else if (src.charAt(0) === '/') scriptUrl = page.replace(/\/$/, '') + src;
-        else scriptUrl = page + src.replace(/^\.\//, '');
-      }
-    }
-    const js = await rawReq(scriptUrl, { method: 'GET', headers: HEADERS });
+    const js = await rawReq(page + 'publish.js', { method: 'GET', headers: HEADERS });
     if (!js) continue;
+    // 官方高速线路排最前
+    for (const u of parseArray(js, 'highSpeedUrls')) {
+      const host = u.replace(/^https:\/\//, '').replace(/\/+$/, '');
+      if (!validHost(host) || seen.has(host)) continue;
+      seen.add(host);
+      hosts.push('https://' + host);
+    }
     const domains = parseArray(js, 'urls').map(d => d.replace(/\/+$/, ''));
     const subs = parseArray(js, 'subdomains');
     // 域名与子域名交错，任一域名被墙时后面还有别的域名可试
@@ -94,7 +109,32 @@ async function resolveBases() {
   return basesCache;
 }
 
-async function api(path, query, body) {
+const apiCache = {};   // GET 结果 60 秒缓存（打开页面重复请求只发一次）
+const apiInflight = {}; // 并发相同请求去重
+
+async function apiOnce(suffix, opts, bases, budget) {
+  let attempts = 0;
+  for (const base of bases) {
+    if (attempts >= budget) break;
+    attempts++;
+    const text = await rawReq(base + suffix, opts);
+    if (!text) continue;
+    let data = null;
+    try { data = JSON.parse(text); } catch (e) { continue; }
+    if (data && typeof data.status === 'number') {
+      if (data.status !== 1) continue;
+      workingBase = base;
+      return { ok: true, data: data.data !== undefined ? data.data : null, attempts };
+    }
+    if (data && typeof data === 'object') {
+      workingBase = base;
+      return { ok: true, data, attempts };
+    }
+  }
+  return { ok: false, data: null, attempts };
+}
+
+async function apiFetch(path, query, body) {
   const qs = [];
   for (const k of Object.keys(query || {})) {
     const v = query[k];
@@ -109,30 +149,39 @@ async function api(path, query, body) {
     data: body === undefined ? undefined : JSON.stringify(body),
   };
 
-  let bases = await resolveBases();
-  if (workingBase) bases = [workingBase].concat(bases.filter(b => b !== workingBase));
-  let attempts = 0;
-  for (const base of bases) {
-    if (attempts >= MAX_ATTEMPTS) break;
-    attempts++;
-    const text = await rawReq(base + suffix, opts);
-    if (!text) continue;
-    let data = null;
-    try { data = JSON.parse(text); } catch (e) { continue; }
-    if (data && typeof data.status === 'number') {
-      if (data.status !== 1) continue;
-      workingBase = base;
-      return data.data !== undefined ? data.data : null;
-    }
-    if (data && typeof data === 'object') {
-      workingBase = base;
-      return data;
-    }
-  }
+  // 第一阶段：记住的能用线路 + 高速线路种子，不拉发布页，正常一次成功
+  const tried = new Set();
+  let first = [];
+  if (workingBase) first.push(workingBase);
+  for (const b of SEED_BASES) if (!first.includes(b)) first.push(b);
+  let r = await apiOnce(suffix, opts, first, MAX_ATTEMPTS);
+  first.forEach(b => tried.add(b));
+  if (r.ok) return r.data;
+
+  // 第二阶段：去发布页解析最新高速+镜像线路，跳过已试过的继续试
+  const rest = (await resolveBases()).filter(b => !tried.has(b));
+  r = await apiOnce(suffix, opts, rest, 4);
+  if (r.ok) return r.data;
+
   // 全部线路失败：清掉缓存，下次重新拉镜像
   basesCache = null;
   workingBase = null;
   return null;
+}
+
+async function api(path, query, body) {
+  if (body !== undefined) return apiFetch(path, query, body);
+  const key = path + '?' + JSON.stringify(query || {});
+  const hit = apiCache[key];
+  if (hit && Date.now() - hit.at < 60000) return hit.data;
+  if (apiInflight[key]) return apiInflight[key];
+  const p = apiFetch(path, query, body).then(data => {
+    delete apiInflight[key];
+    if (data) apiCache[key] = { at: Date.now(), data };
+    return data;
+  });
+  apiInflight[key] = p;
+  return p;
 }
 
 function strip(s) {
