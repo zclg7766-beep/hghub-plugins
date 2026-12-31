@@ -1,4 +1,6 @@
-// AVBebe 映匣/TVBox JS 源 v1.0.0（2026-12-31）
+// AVBebe 映匣/TVBox JS 源 v1.1.0（2026-12-31）
+// v1.1.0 提速：域名并行竞速（不再逐个串行等超时）；详情直接把 m3u8
+// 嵌进播放 id，play() 不再重复拉详情页，点播即出地址。
 // 与 HGhub AVBebe 插件 v1.0.7 同一套站点逻辑，改成映匣 spider 接口：
 // 分类/搜索/详情走站点页面（/archives/category/...、/?s=、/archives/<id>），
 // 播放从详情页 flowplayer 的 data-item 里取直连 m3u8，parse:0 直连播放，
@@ -16,11 +18,11 @@ let workingOrigin = null;
 async function rawReq(url, headers) {
   try {
     let p = req(url, { method: 'GET', headers: headers || { 'User-Agent': UA, Referer: SITE + '/' } });
-    // 单条线路最多等 8 秒，挂住就切下一个域名，不拖死整页
+    // 单条线路最多等 6 秒，挂住就放弃，不拖死整页
     if (typeof setTimeout === 'function') {
       p = Promise.race([
         Promise.resolve(p).catch(() => null),
-        new Promise(resolve => setTimeout(() => resolve(null), 8000)),
+        new Promise(resolve => setTimeout(() => resolve(null), 6000)),
       ]);
     }
     const res = await p;
@@ -41,18 +43,36 @@ async function fetchPath(path) {
   if (hit && Date.now() - hit.at < 60000) return hit.html;
   if (htmlInflight[path]) return htmlInflight[path];
   const p = (async () => {
-    const order = [];
-    if (workingOrigin) order.push(workingOrigin);
-    for (const o of ORIGINS) if (!order.includes(o)) order.push(o);
-    for (const origin of order) {
-      const html = await rawReq(origin + path, { 'User-Agent': UA, Referer: origin + '/' });
+    // 已知能用的域名先单独试（快）；不行再三个域名并行竞速，
+    // 谁先返回用谁，不再逐个串行等超时（手机上某个域名被墙时
+    // 旧版每页都要先等满 8 秒才切下一个，看起来就是很慢）。
+    if (workingOrigin) {
+      const html = await rawReq(workingOrigin + path, { 'User-Agent': UA, Referer: workingOrigin + '/' });
       if (html && html.length > 500) {
-        workingOrigin = origin;
         htmlCache[path] = { at: Date.now(), html };
         return html;
       }
+      workingOrigin = null;
     }
-    workingOrigin = null;
+    const attempts = ORIGINS.map(origin =>
+      rawReq(origin + path, { 'User-Agent': UA, Referer: origin + '/' })
+        .then(html => (html && html.length > 500 ? { origin, html } : null))
+        .catch(() => null)
+    );
+    const winner = await new Promise(resolve => {
+      let left = attempts.length;
+      for (const a of attempts) {
+        a.then(r => {
+          if (r) resolve(r);
+          else if (--left === 0) resolve(null);
+        });
+      }
+    });
+    if (winner) {
+      workingOrigin = winner.origin;
+      htmlCache[path] = { at: Date.now(), html: winner.html };
+      return winner.html;
+    }
     return '';
   })().then(html => { delete htmlInflight[path]; return html; });
   htmlInflight[path] = p;
@@ -244,7 +264,10 @@ async function detail(id) {
   const count = Math.max(srcs.length, 1);
   const eps = [];
   for (let i = 0; i < count; i++) {
-    eps.push((count > 1 ? '第' + (i + 1) + '集' : '播放') + '$' + pid + '|' + i);
+    // 直连 m3u8 直接嵌进播放 id，play() 不用再拉一遍详情页
+    // （旧版点播还要重拉 150KB+ 页面，域名慢时要等好几秒才出画面）
+    const playId = srcs[i] ? 'u:' + encodeURIComponent(srcs[i]) : pid + '|' + i;
+    eps.push((count > 1 ? '第' + (i + 1) + '集' : '播放') + '$' + playId);
   }
   return JSON.stringify({
     list: [{
@@ -261,15 +284,20 @@ async function detail(id) {
 }
 
 async function play(flag, id, vipFlags) {
-  const parts = String(id).split('|');
-  const pid = postId(parts[0]);
-  const idx = parseInt(parts[1] || '0', 10) || 0;
-  if (!pid) return JSON.stringify({ parse: 0, url: '' });
-  // 播放地址可能带时效，不走页面缓存，现取详情页
-  delete htmlCache['/archives/' + pid];
-  const html = await fetchPath('/archives/' + pid);
-  const srcs = playerSrcs(html);
-  const url = srcs[Math.min(idx, srcs.length - 1)] || '';
+  const raw = String(id);
+  let url = '';
+  if (raw.startsWith('u:')) {
+    // 详情已嵌好的直连地址，立即返回，不拉页面
+    try { url = decodeURIComponent(raw.slice(2)); } catch (e) { url = ''; }
+  } else {
+    const parts = raw.split('|');
+    const pid = postId(parts[0]);
+    const idx = parseInt(parts[1] || '0', 10) || 0;
+    if (!pid) return JSON.stringify({ parse: 0, url: '' });
+    const html = await fetchPath('/archives/' + pid);
+    const srcs = playerSrcs(html);
+    url = srcs[Math.min(idx, srcs.length - 1)] || '';
+  }
   // 只给直连 m3u8，parse:0；拿不到就不给，不走解析跳转
   if (!/\.m3u8($|\?)/i.test(url)) return JSON.stringify({ parse: 0, url: '' });
   return JSON.stringify({
