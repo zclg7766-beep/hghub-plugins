@@ -28,15 +28,6 @@
       "filterable": 0
     },
     {
-      "key": "xinlang_cms",
-      "name": "新浪影视",
-      "type": 1,
-      "api": "https://api.xinlangapi.com/xinlangapi.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 0
-    },
-    {
       "key": "modou_cms",
       "name": "魔都影视",
       "type": 1,
@@ -46,10 +37,28 @@
       "filterable": 0
     },
     {
-      "key": "qimao_tingshu",
-      "name": "七猫听书",
-      "type": 3,
-      "api": "https://cdn.jsdelivr.net/gh/zclg7766-beep/hghub-plugins@main/plugins/tingshu-tvbox.js",
+      "key": "ikun_cms",
+      "name": "爱坤高清",
+      "type": 1,
+      "api": "https://ikunzyapi.com/api.php/provide/vod",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 0
+    },
+    {
+      "key": "hongniu_cms",
+      "name": "红牛高清",
+      "type": 1,
+      "api": "https://www.hongniuzy2.com/api.php/provide/vod/",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 0
+    },
+    {
+      "key": "jinying_cms",
+      "name": "金鹰高清",
+      "type": 1,
+      "api": "https://jyzyapi.com/provide/vod/",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 0
