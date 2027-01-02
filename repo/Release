@@ -1,0 +1,17 @@
+Origin: chunlei
+Label: chunlei
+Suite: stable
+Version: 1.0
+Codename: ios
+Architectures: iphoneos-arm64
+Components: main
+Description: Personal rootless tweak repo (AppSync, Filza, iCleaner Pro, Shadow)
+Date: Sat, 02 Jan 2027 08:26:01 UTC
+MD5Sum:
+ 56df626553e1560948061ddda4ebaecc 7205 Packages
+ 412f6e88ded45dd8a50124720cea0540 2669 Packages.gz
+ 00f04b3818afe864e75c68181b55a58c 2826 Packages.bz2
+SHA256:
+ df127930d2d05cc6004fc05e8663d884cf57d81ebf3c67ef15867ef5f0d623fa 7205 Packages
+ f3bc8515e22116634bb761c154dbe98a2e239a405b0137dfe9adf017f46c30cc 2669 Packages.gz
+ d76a99d0173d92c0b2b3819245c0cbb19ef34efe32be1ac09bb06c33cc9d97be 2826 Packages.bz2
